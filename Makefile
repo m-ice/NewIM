@@ -142,6 +142,7 @@ db-prepare:
 	python3 -B infra/db/test.py prepare
 
 db-schema: toolchain
+	python3 -B -m unittest discover -s infra/db -p test_runtime.py
 	python3 -B infra/db/test.py schema
 
 db-migrations:

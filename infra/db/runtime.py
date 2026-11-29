@@ -21,6 +21,10 @@ class Failure(RuntimeError):
     pass
 
 
+class CommandTimeout(Failure):
+    pass
+
+
 class Commands:
     def __init__(self, directory: Path):
         self.directory = directory
@@ -41,7 +45,7 @@ class Commands:
             code = result.returncode
         except subprocess.TimeoutExpired as exc:
             self.record(argv, 124, time.monotonic()-start, label, data)
-            raise Failure(f'{label}: deadline exceeded ({timeout}s)') from exc
+            raise CommandTimeout(f'{label}: deadline exceeded ({timeout}s)') from exc
         self.record(argv, code, time.monotonic()-start, label, data)
         if check and code:
             # Never include SQL/output containing payloads, IDs, tokens or signed URLs.
@@ -195,18 +199,24 @@ class Database:
         while time.monotonic() < deadline:
             # The entrypoint's temporary init server also accepts connections.
             # Wait until PID 1 is the final postgres, not the initialization shell.
-            process = self.commands.run(['docker', 'exec', self.name, 'cat', '/proc/1/comm'],
-                                        timeout=5, label='final-server-process', check=False)
-            if process.returncode or process.stdout.strip() != b'postgres':
-                time.sleep(0.2)
-                continue
-            result = self.commands.run(['docker', 'exec', self.name, 'pg_isready', '-q', '-U',
-                                       'newim_test', '-d', 'newim_test'], timeout=5,
-                                       label='database-readiness', check=False)
-            if result.returncode == 0:
-                return
-            time.sleep(0.2)
+            try:
+                process = self._readiness_probe(['cat', '/proc/1/comm'], 'final-server-process', deadline)
+                if process.returncode == 0 and process.stdout.strip() == b'postgres':
+                    result = self._readiness_probe(['pg_isready', '-q', '-U', 'newim_test', '-d', 'newim_test'],
+                                                   'database-readiness', deadline)
+                    if result.returncode == 0 and time.monotonic() < deadline:
+                        return
+            except CommandTimeout:
+                pass  # Docker may be briefly unresponsive while starting the container.
+            time.sleep(max(0, min(0.2, deadline - time.monotonic())))
         raise Failure('database readiness deadline exceeded')
+
+    def _readiness_probe(self, args, label, deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Failure('database readiness deadline exceeded')
+        return self.commands.run(['docker', 'exec', self.name, *args], timeout=min(5, remaining),
+                                 label=label, check=False)
 
     def argv(self, database='newim_test'):
         return ['docker', 'exec', '-i', self.name, 'psql', '-X', '-q', '-A', '-t',
