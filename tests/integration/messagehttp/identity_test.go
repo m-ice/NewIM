@@ -4,6 +4,8 @@ package messagehttp_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	protocol "github.com/m-ice/NewIM/core/protocol/go"
 )
 
 const (
@@ -105,33 +109,102 @@ func TestMessageHTTPIdentity(t *testing.T) {
 		f := openFixtureDSN(t, primary.dsn(), identityName)
 		identity := f.seedIdentity("identity_restore", seedOptions{})
 		conversationID := f.seedConversation("identity_restore", identity.UserID)
+		f.exec(`CREATE ROLE newim_restore_reader NOLOGIN;
+			GRANT USAGE ON SCHEMA newim TO newim_restore_reader;
+			GRANT SELECT ON newim.im_messages TO newim_restore_reader`)
 		server := startMessageServer(t, clusterMessageEnv(primary))
 		server.waitHealthy(t)
-		assertSendSucceeds(t, server, identity, conversationID, "identity_restore_client")
+		const backedUpClient = "identity_restore_client"
+		const postBackupClient = "identity_restore_post_backup"
+		backedUp := assertSendSucceeds(t, server, identity, conversationID, backedUpClient)
+		lastRecoverableACKAt := time.Now()
+		if backedUp.ConversationSeq != "1" {
+			t.Fatalf("backed-up message sequence=%s want 1", backedUp.ConversationSeq)
+		}
 
 		restored := newBareIdentityCluster(t, "restore-target")
 		restored.run("createdb", "-h", restored.sock, "-p", strconv.Itoa(restored.port), "-U", "newim_test", identityName)
+		restored.scalar("CREATE ROLE newim_restore_reader NOLOGIN")
 		dumpPath := filepath.Join(filepath.Dir(restored.dir), "restore.dump")
 		primary.run("pg_dump", "-h", primary.sock, "-p", strconv.Itoa(primary.port), "-U", "newim_test",
 			"-d", identityName, "-Fc", "-f", dumpPath)
-		restored.run("pg_restore", "-h", restored.sock, "-p", strconv.Itoa(restored.port), "-U", "newim_test",
-			"-d", identityName, "--exit-on-error", "--no-owner", "--no-privileges", dumpPath)
+		dump, err := os.ReadFile(dumpPath)
+		must(t, err)
+		backupDigest := sha256.Sum256(dump)
+		postBackup := assertSendSucceeds(t, server, identity, conversationID, postBackupClient)
+		if postBackup.ConversationSeq != "2" {
+			t.Fatalf("post-backup message sequence=%s want 2", postBackup.ConversationSeq)
+		}
+
+		interruptedAt := time.Now()
 		primary.stop()
+		restored.run("pg_restore", "-h", restored.sock, "-p", strconv.Itoa(restored.port), "-U", "newim_test",
+			"-d", identityName, "--exit-on-error", "--single-transaction", "--no-owner", dumpPath)
 		restored.stop()
 		restored.sock = primary.sock
 		restored.port = primary.port
 		restored.start()
 		assertGuardTerminalAfterReplacement(t, server, identity, conversationID, "identity_restore_after")
+
+		if publicUsage := restored.scalar("SELECT has_schema_privilege('public','newim','USAGE')"); publicUsage != "f" {
+			t.Fatalf("restored PUBLIC schema usage=%q want f", publicUsage)
+		}
+		if reader := restored.scalar(`SELECT has_schema_privilege('newim_restore_reader','newim','USAGE')
+			AND has_table_privilege('newim_restore_reader','newim.im_messages','SELECT')`); reader != "t" {
+			t.Fatal("restore did not preserve reader grants")
+		}
+		restoredData := openFixtureDSN(t, restored.dsn(), identityName)
+		if count := restoredData.scalarInt("SELECT count(*) FROM newim.im_messages WHERE conversation_id=$1", conversationID); count != 1 {
+			t.Fatalf("restored message count=%d want 1", count)
+		}
+		if count := restoredData.scalarInt("SELECT count(*) FROM newim.im_messages WHERE server_msg_id=$1", postBackup.ServerMsgID); count != 0 {
+			t.Fatal("restored database includes a post-backup write")
+		}
+
+		restarted := startMessageServer(t, clusterMessageEnv(restored))
+		restarted.waitHealthy(t)
+		sessionResult := doRequest(t, http.MethodGet, "http://"+restarted.api+"/api/v1/session", nil, identity.RawToken, nil)
+		if sessionResult.status != http.StatusOK {
+			t.Fatalf("restored session read status=%d want 200", sessionResult.status)
+		}
+		var binding struct {
+			Session struct {
+				UserID    string `json:"userId"`
+				SessionID string `json:"sessionId"`
+			} `json:"session"`
+		}
+		must(t, json.Unmarshal(sessionResult.body, &binding))
+		if binding.Session.UserID != identity.UserID || binding.Session.SessionID != identity.SessionID {
+			t.Fatal("restored session identity differs from the backed-up account")
+		}
+		if replay := assertSendSucceeds(t, restarted, identity, conversationID, backedUpClient); replay != backedUp {
+			t.Fatal("restored idempotent replay changed the original ACK")
+		}
+		resumed := assertSendSucceeds(t, restarted, identity, conversationID, "identity_restore_resumed")
+		if resumed.ConversationSeq != "2" || resumed.ServerMsgID == postBackup.ServerMsgID {
+			t.Fatal("post-restore message did not continue from the recovered sequence")
+		}
+		if count := restoredData.scalarInt("SELECT count(*) FROM newim.im_messages WHERE conversation_id=$1", conversationID); count != 2 {
+			t.Fatalf("message count after replay and resumed send=%d want 2", count)
+		}
+		if count := restoredData.scalarInt(`SELECT count(*) FROM newim.im_outbox_events
+			WHERE server_msg_id IN ($1,$2)`, backedUp.ServerMsgID, resumed.ServerMsgID); count != 2 {
+			t.Fatalf("outbox count after restoration=%d want 2", count)
+		}
+		verifiedAt := time.Now()
+		t.Logf("restore drill backup_sha256=%x last_recoverable_ack_at=%s interrupted_at=%s verified_read_write_at=%s observed_rpo=%s observed_rto=%s lost_post_backup_acks=1",
+			backupDigest, lastRecoverableACKAt.UTC().Format(time.RFC3339Nano), interruptedAt.UTC().Format(time.RFC3339Nano), verifiedAt.UTC().Format(time.RFC3339Nano),
+			interruptedAt.Sub(lastRecoverableACKAt).Round(time.Millisecond), verifiedAt.Sub(interruptedAt).Round(time.Millisecond))
 	})
 }
 
-func assertSendSucceeds(t *testing.T, server *runningServer, identity seedIdentity, conversationID, clientMsgID string) {
+func assertSendSucceeds(t *testing.T, server *runningServer, identity seedIdentity, conversationID, clientMsgID string) protocol.Ack {
 	t.Helper()
 	result := doRequest(t, http.MethodPost, messageURL(server), textBody(t, clientMsgID, conversationID, "identity baseline"), identity.RawToken, nil)
 	if result.status != http.StatusOK {
 		t.Fatalf("baseline send status=%d body=%q", result.status, result.body)
 	}
-	_ = decodeACK(t, result.body)
+	return decodeACK(t, result.body)
 }
 
 func assertGuardTerminalAfterReplacement(t *testing.T, server *runningServer, identity seedIdentity, conversationID, clientMsgID string) {
