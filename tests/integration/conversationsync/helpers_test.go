@@ -205,6 +205,27 @@ func (f *fixture) populate(user, prefix string, count int) []string {
 	return ids
 }
 
+// seedEmptyDirectory builds an already published snapshot for large read tests.
+func (f *fixture) seedEmptyDirectory(user string, ids []string) {
+	f.t.Helper()
+	f.account(user)
+	tx, err := f.db.Begin(ctx)
+	must(f.t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `INSERT INTO newim.im_conversation_members(conversation_id,user_id)
+		SELECT id,$1 FROM unnest($2::text[]) AS source(id)`, user, ids)
+	must(f.t, err)
+	_, err = tx.Exec(ctx, `INSERT INTO newim.im_conversation_sync_keys(user_id,conversation_id,first_change_seq)
+		SELECT $1,id,revision FROM unnest($2::text[]) WITH ORDINALITY AS source(id,revision)`, user, ids)
+	must(f.t, err)
+	_, err = tx.Exec(ctx, `INSERT INTO newim.im_conversation_sync_changes(user_id,change_seq,conversation_id,kind,latest_seq)
+		SELECT user_id,first_change_seq,conversation_id,'upsert',0 FROM newim.im_conversation_sync_keys WHERE user_id=$1`, user)
+	must(f.t, err)
+	_, err = tx.Exec(ctx, "UPDATE newim.im_conversation_sync_accounts SET last_change_seq=$2 WHERE user_id=$1", user, len(ids))
+	must(f.t, err)
+	must(f.t, tx.Commit(ctx))
+}
+
 func principal(user string) app.Principal { return app.Principal{UserID: user} }
 
 func normalizedLimit(limit int) int {

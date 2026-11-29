@@ -100,18 +100,9 @@ func TestQueryPlan(t *testing.T) {
 	f := openFixture(t)
 	user := "qplan_user"
 	other := "qplan_other"
-	f.account(user)
-	f.account(other)
-
-	f.sql("INSERT INTO newim.im_conversations(conversation_id) SELECT 'q'||lpad(g::text,6,'0') FROM generate_series(0,100000) g")
-	f.sql("INSERT INTO newim.im_conversation_members(conversation_id,user_id) SELECT conversation_id,$1 FROM newim.im_conversations WHERE conversation_id LIKE 'q%'", user)
-	f.sql("INSERT INTO newim.im_conversation_members(conversation_id,user_id) SELECT conversation_id,$1 FROM newim.im_conversations WHERE conversation_id LIKE 'q%'", other)
-	f.sql("INSERT INTO newim.im_conversation_sync_keys(user_id,conversation_id,first_change_seq) SELECT $1::newim.identifier,conversation_id,g FROM (SELECT conversation_id,row_number() OVER (ORDER BY conversation_id)::bigint g FROM newim.im_conversations WHERE conversation_id LIKE 'q%') rows", user)
-	f.sql("INSERT INTO newim.im_conversation_sync_keys(user_id,conversation_id,first_change_seq) SELECT $1::newim.identifier,conversation_id,g FROM (SELECT conversation_id,row_number() OVER (ORDER BY conversation_id)::bigint g FROM newim.im_conversations WHERE conversation_id LIKE 'q%') rows", other)
-	f.sql("INSERT INTO newim.im_conversation_sync_changes(user_id,change_seq,conversation_id,kind,latest_seq) SELECT $1::newim.identifier,first_change_seq,conversation_id,'upsert',0 FROM newim.im_conversation_sync_keys WHERE user_id=$1::newim.identifier", user)
-	f.sql("INSERT INTO newim.im_conversation_sync_changes(user_id,change_seq,conversation_id,kind,latest_seq) SELECT $1::newim.identifier,first_change_seq,conversation_id,'upsert',0 FROM newim.im_conversation_sync_keys WHERE user_id=$1::newim.identifier", other)
-	f.sql("UPDATE newim.im_conversation_sync_accounts SET last_change_seq=100001 WHERE user_id=$1", user)
-	f.sql("UPDATE newim.im_conversation_sync_accounts SET last_change_seq=100001 WHERE user_id=$1", other)
+	ids := f.conversations("q", 100001)
+	f.seedEmptyDirectory(user, ids)
+	f.seedEmptyDirectory(other, ids)
 	f.sql("ANALYZE newim.im_conversation_sync_accounts; ANALYZE newim.im_conversation_sync_keys; ANALYZE newim.im_conversation_sync_changes; ANALYZE newim.im_conversation_members")
 
 	_, checkpoint := bootstrapAll(t, f.service(nil, ""), user, 100)

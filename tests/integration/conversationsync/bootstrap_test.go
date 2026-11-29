@@ -12,12 +12,17 @@ import (
 func TestBootstrap(t *testing.T) {
 	f := openFixture(t)
 
-	for _, count := range []int{0, 1, 101, 100001} {
+	const largePopulation = 100001
+	for _, count := range []int{0, 1, 101, largePopulation} {
 		count := count
 		t.Run(fmt.Sprintf("population-%d", count), func(t *testing.T) {
 			user := fmt.Sprintf("boot%d", count)
 			prefix := fmt.Sprintf("b%06d", count)
-			f.populate(user, prefix, count)
+			if count == largePopulation {
+				f.seedEmptyDirectory(user, f.conversations(prefix, count))
+			} else {
+				f.populate(user, prefix, count)
+			}
 			items, checkpoint := bootstrapAll(t, f.service(nil, ""), user, 100)
 			if len(items) != count {
 				t.Fatalf("bootstrap items got %d want %d", len(items), count)

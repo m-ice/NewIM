@@ -218,9 +218,7 @@ func recoveryPrepare(t *testing.T) {
 		timeoutTx, err := f.repo.Begin(short)
 		if err == nil {
 			_, err = f.repo.PrepareBatch(short, timeoutTx, []string{conversation}, []string{user})
-			if err != nil {
-				_ = timeoutTx.Rollback(context.Background())
-			}
+			_ = timeoutTx.Rollback(ctx)
 		}
 		cancel()
 		if app.ErrorCode(err) != app.StorageUnavailable {
