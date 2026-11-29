@@ -149,6 +149,16 @@ func (f *fixture) conversations(prefix string, count int) []string {
 	return ids
 }
 
+func persistFixtureMessage(ctx context.Context, tx pgx.Tx, sender, conversation string) error {
+	var nextSequence int64
+	if err := tx.QueryRow(ctx, "SELECT last_seq+1 FROM newim.im_conversations WHERE conversation_id=$1", conversation).Scan(&nextSequence); err != nil {
+		return err
+	}
+	id := fmt.Sprintf("sync_fixture_%s_%d", conversation, nextSequence)
+	_, err := tx.Exec(ctx, `SELECT newim.persist_message($1,$2,$3,$2,'text',1,123,convert_to('{"text":"sync fixture"}','UTF8'),$2)`, sender, id, conversation)
+	return err
+}
+
 func (f *fixture) write(user string, ids []string, kind string) []uint64 {
 	f.t.Helper()
 	tx, err := f.repo.Begin(ctx)
@@ -165,8 +175,7 @@ func (f *fixture) write(user string, ids []string, kind string) []uint64 {
 			must(f.t, err)
 			revision, err = batch.RecordUpsert(ctx, conversation, user)
 		case "update":
-			_, err = tx.Exec(ctx, "UPDATE newim.im_conversations SET last_seq=last_seq+1 WHERE conversation_id=$1", conversation)
-			must(f.t, err)
+			must(f.t, persistFixtureMessage(ctx, tx, user, conversation))
 			revision, err = batch.RecordUpsert(ctx, conversation, user)
 		case "remove":
 			_, err = tx.Exec(ctx, "DELETE FROM newim.im_conversation_members WHERE conversation_id=$1 AND user_id=$2", conversation, user)

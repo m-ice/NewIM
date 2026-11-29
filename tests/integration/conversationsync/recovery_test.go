@@ -52,12 +52,12 @@ func recoveryPrepare(t *testing.T) {
 
 		first, err := f.repo.Begin(ctx)
 		must(t, err)
+		defer func() { _ = first.Rollback(ctx) }()
 		_, err = first.Exec(ctx, "SET LOCAL application_name='nim_sync_late_1'")
 		must(t, err)
 		batch, err := f.repo.PrepareBatch(ctx, first, []string{conversation}, []string{user})
 		must(t, err)
-		_, err = first.Exec(ctx, "UPDATE newim.im_conversations SET last_seq=last_seq+1 WHERE conversation_id=$1", conversation)
-		must(t, err)
+		must(t, persistFixtureMessage(ctx, first, user, conversation))
 		revision1, err := batch.RecordUpsert(ctx, conversation, user)
 		must(t, err)
 		if revision1 != 2 {
@@ -79,7 +79,7 @@ func recoveryPrepare(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if _, err = tx.Exec(work, "UPDATE newim.im_conversations SET last_seq=last_seq+1 WHERE conversation_id=$1", conversation); err != nil {
+			if err = persistFixtureMessage(work, tx, user, conversation); err != nil {
 				return err
 			}
 			if _, err = batch.RecordUpsert(work, conversation, user); err != nil {
@@ -96,10 +96,10 @@ func recoveryPrepare(t *testing.T) {
 
 		rollback, err := f.repo.Begin(ctx)
 		must(t, err)
+		defer func() { _ = rollback.Rollback(ctx) }()
 		batch, err = f.repo.PrepareBatch(ctx, rollback, []string{conversation}, []string{user})
 		must(t, err)
-		_, err = rollback.Exec(ctx, "UPDATE newim.im_conversations SET last_seq=last_seq+1 WHERE conversation_id=$1", conversation)
-		must(t, err)
+		must(t, persistFixtureMessage(ctx, rollback, user, conversation))
 		revision, err := batch.RecordUpsert(ctx, conversation, user)
 		must(t, err)
 		if revision != 4 {
@@ -116,12 +116,12 @@ func recoveryPrepare(t *testing.T) {
 		victim := f.openConn()
 		victimTx, err := victim.Begin(ctx)
 		must(t, err)
+		defer func() { _ = victimTx.Rollback(ctx) }()
 		_, err = victimTx.Exec(ctx, "SET LOCAL application_name='nim_sync_victim'")
 		must(t, err)
 		batch, err = f.repo.PrepareBatch(ctx, victimTx, []string{conversation}, []string{user})
 		must(t, err)
-		_, err = victimTx.Exec(ctx, "UPDATE newim.im_conversations SET last_seq=last_seq+1 WHERE conversation_id=$1", conversation)
-		must(t, err)
+		must(t, persistFixtureMessage(ctx, victimTx, user, conversation))
 		if _, err = batch.RecordUpsert(ctx, conversation, user); err != nil {
 			t.Fatal(err)
 		}
@@ -144,10 +144,10 @@ func recoveryPrepare(t *testing.T) {
 		f.sql("UPDATE newim.im_conversation_sync_accounts SET last_change_seq=$2,min_valid_seq=$2 WHERE user_id=$1", user, int64(app.MaxSequence))
 		maxTx, err := f.repo.Begin(ctx)
 		must(t, err)
+		defer func() { _ = maxTx.Rollback(ctx) }()
 		batch, err = f.repo.PrepareBatch(ctx, maxTx, []string{conversation}, []string{user})
 		must(t, err)
-		_, err = maxTx.Exec(ctx, "UPDATE newim.im_conversations SET last_seq=last_seq+1 WHERE conversation_id=$1", conversation)
-		must(t, err)
+		must(t, persistFixtureMessage(ctx, maxTx, user, conversation))
 		_, err = batch.RecordUpsert(ctx, conversation, user)
 		if app.ErrorCode(err) != app.SequenceExhausted {
 			t.Fatalf("MAX head got %v want %s", err, app.SequenceExhausted)
@@ -165,6 +165,7 @@ func recoveryPrepare(t *testing.T) {
 		conversation := f.conversations("recovery_init_batch", 1)[0]
 		held, err := f.repo.Begin(ctx)
 		must(t, err)
+		defer func() { _ = held.Rollback(ctx) }()
 		_, err = held.Exec(ctx, "SET LOCAL application_name='nim_sync_batch_hold'")
 		must(t, err)
 		batch, err := f.repo.PrepareBatch(ctx, held, []string{conversation}, []string{user})
@@ -206,6 +207,7 @@ func recoveryPrepare(t *testing.T) {
 		holdConn := f.openConn()
 		holdTx, err := holdConn.Begin(ctx)
 		must(t, err)
+		defer func() { _ = holdTx.Rollback(ctx) }()
 		_, err = holdTx.Exec(ctx, "SELECT user_id FROM newim.im_users WHERE user_id=$1 FOR UPDATE", user)
 		must(t, err)
 
@@ -271,6 +273,7 @@ func recoveryPrepare(t *testing.T) {
 		conversationB := f.conversations("recovery_parallel_b", 1)[0]
 		prepared := make(chan error, 2)
 		released := make(chan struct{}, 2)
+		defer close(released)
 		var wg sync.WaitGroup
 		for _, work := range []struct {
 			user, conversation, application string
@@ -345,7 +348,7 @@ func recoveryPrepare(t *testing.T) {
 						errors <- err
 						return
 					}
-					if _, err = tx.Exec(context.Background(), "UPDATE newim.im_conversations SET last_seq=last_seq+1 WHERE conversation_id=$1", conversation); err != nil {
+					if err = persistFixtureMessage(context.Background(), tx, user, conversation); err != nil {
 						_ = tx.Rollback(context.Background())
 						errors <- err
 						return
