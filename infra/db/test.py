@@ -1637,7 +1637,14 @@ def migrations(db, commands):
     actor_type_migration(db, commands)
     message_visibility_migration(db, commands)
     offline_push_migration(db, commands)
+    before = snapshot(db)
+    db.sql(migration_sql(23))
+    check_ledger(db)
     after = snapshot(db)
+    equal({table: digest for table, digest in after.items() if table != 'migrations'},
+          {table: digest for table, digest in before.items() if table != 'migrations'},
+          '023 preserves populated push state')
+    print('PASS populated 023 preserves application rows and records the migration', flush=True)
     db.sql(migration_sql())
     equal(snapshot(db), after, 'head replay stable')
     concurrent = [db.session(migration_sql()) for _ in range(4)]
