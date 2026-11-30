@@ -39,6 +39,11 @@ avoids the --platform option unavailable in Docker 28.0.4; pull and execution
 still explicitly select the verified native platform. No daemon reconfiguration,
 unlocked image, tag-only acceptance or image-store conversion is required.
 
+Git preserves the original image metadata bytes and checks out SQL migrations
+with LF, including on Windows with `core.autocrlf=true`. If an older checkout
+already contains CRLF copies of those files, use a fresh checkout before running
+the database suites.
+
 Each suite uses its own labeled durable volume and isolated container, no host
 port, no user bind mount and no external network. Local socket trust is solely
 for these unreachable disposable test instances; it is not a production auth

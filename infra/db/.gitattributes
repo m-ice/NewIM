@@ -1,0 +1,4 @@
+# The image lock hashes the exact bytes published by the registry.
+/image-metadata/*.json -text
+# Migration ledgers must agree across Windows and Unix checkouts.
+/migrations/*.sql text eol=lf
