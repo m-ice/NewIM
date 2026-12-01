@@ -160,6 +160,102 @@ fn newer_published_changes_fence_an_older_staging_view() {
 }
 
 #[test]
+fn staging_cannot_publish_rows_beyond_its_revision() {
+    let dir = Directory::new();
+    let mut store = dir.open();
+    let fence = store.fence().clone();
+    store.begin_friend_snapshot(&fence, 5).unwrap();
+    store
+        .stage_friend_page(&fence, &[item("bob", 5, Some("published"))])
+        .unwrap();
+    store
+        .apply_friend_changes(&fence, FriendCacheTarget::PublishStaging, 5, &[])
+        .unwrap();
+    store.begin_friend_snapshot(&fence, 6).unwrap();
+    store
+        .stage_friend_page(&fence, &[item("carol", 9, Some("future"))])
+        .unwrap();
+    assert_eq!(
+        store.apply_friend_changes(&fence, FriendCacheTarget::PublishStaging, 6, &[]),
+        Err(StoreError::StaleRevision),
+    );
+    let view = page(&mut store, 10, None);
+    assert_eq!(view.revision, Some(5));
+    assert_eq!(view.items, vec![Blob(b"published".to_vec())]);
+}
+
+#[test]
+fn friend_cache_crash_child() {
+    let Some(root) = std::env::var_os("NEWIM_FRIEND_CACHE_CRASH_ROOT") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let mut store = SqliteStore::open(&root, "alice", Limits::default()).unwrap();
+    let fence = store.fence().clone();
+    store.begin_friend_snapshot(&fence, 5).unwrap();
+    store
+        .stage_friend_page(&fence, &[item("bob", 5, Some("published"))])
+        .unwrap();
+    store
+        .apply_friend_changes(&fence, FriendCacheTarget::PublishStaging, 5, &[])
+        .unwrap();
+    store.begin_friend_snapshot(&fence, 6).unwrap();
+    store
+        .stage_friend_page(&fence, &[item("carol", 6, Some("staged"))])
+        .unwrap();
+    std::fs::write(root.join("friend-cache-ready"), b"published-and-staged").unwrap();
+    loop {
+        std::thread::park();
+    }
+}
+
+#[test]
+fn killed_friend_cache_writer_preserves_the_published_checkpoint() {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    let dir = Directory::new();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "friend_cache_crash_child"])
+        .env("NEWIM_FRIEND_CACHE_CRASH_ROOT", &dir.0)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !dir.0.join("friend-cache-ready").exists() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("friend cache child timed out");
+        }
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "friend cache child exited before staging"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+
+    let mut store = dir.open();
+    let view = page(&mut store, 10, None);
+    assert_eq!(view.revision, Some(5));
+    assert_eq!(view.items, vec![Blob(b"published".to_vec())]);
+    let fence = store.fence().clone();
+    store
+        .apply_friend_changes(
+            &fence,
+            FriendCacheTarget::Published,
+            5,
+            &[item("bob", 6, None)],
+        )
+        .unwrap();
+    assert_eq!(store.friend_revision(&fence).unwrap(), Some(6));
+    assert!(page(&mut store, 10, None).items.is_empty());
+}
+
+#[test]
 fn account_and_generation_fences_prevent_access() {
     let first = Directory::new();
     let second = Directory::new();

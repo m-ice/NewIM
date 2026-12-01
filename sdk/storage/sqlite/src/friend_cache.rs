@@ -212,6 +212,14 @@ impl FriendCacheStore for SqliteStore {
                     "UPDATE friend_cache_state SET staged_revision=?1 WHERE id=1"
                 }
                 FriendCacheTarget::PublishStaging => {
+                    let ahead: bool = conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM friend_cache_items WHERE slot=?1 AND revision>?2)",
+                        params![slot, end],
+                        |row| row.get(0),
+                    ).map_err(db)?;
+                    if ahead {
+                        return Err(StoreError::StaleRevision);
+                    }
                     conn.execute("DELETE FROM friend_cache_items WHERE slot=?", [state.slot])
                         .map_err(db)?;
                     "UPDATE friend_cache_state SET revision=?1,published_slot=1-published_slot,
