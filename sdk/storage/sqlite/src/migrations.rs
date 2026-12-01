@@ -8,10 +8,17 @@ pub const SQL4: &str = include_str!("../migrations/004-message-sync.sql");
 pub const HASH4: &str = "5482c1543d5d29318011a2caedf5a6c2549b98337d05c4eaf013464b1548bcee";
 pub const SQL5: &str = include_str!("../migrations/005-message-visibility.sql");
 pub const HASH5: &str = "d90acab37537bcbcb0225f2faa93c3ea2682dba277e2421b2e32b55d288e926e";
+pub const SQL6: &str = include_str!("../migrations/006-friend-cache.sql");
+pub const HASH6: &str = "7fadc626c6f3835689f7dd671ddaced34d00c1c2f141a74dacc46dbbf6701c86";
 use crate::{StoreError, db};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-pub const VERSION: i64 = 5;
+pub const VERSION: i64 = 6;
 const APPLICATION_ID: i64 = 0x4e494d31;
+
+fn same_script(stored: &[u8], sql: &str) -> bool {
+    stored == sql.as_bytes()
+        || std::str::from_utf8(stored).is_ok_and(|value| value.replace("\r\n", "\n") == sql)
+}
 
 pub fn apply(
     conn: &mut Connection,
@@ -60,6 +67,7 @@ pub fn apply(
         (3, SQL3, HASH3),
         (4, SQL4, HASH4),
         (5, SQL5, HASH5),
+        (6, SQL6, HASH6),
     ] {
         if v <= version {
             let existing: Option<(String, Vec<u8>)> = tx
@@ -70,7 +78,9 @@ pub fn apply(
                 )
                 .optional()
                 .map_err(db)?;
-            if existing != Some((hash.to_owned(), sql.as_bytes().to_vec())) {
+            if !existing
+                .is_some_and(|(checksum, script)| checksum == hash && same_script(&script, sql))
+            {
                 return Err(StoreError::UnsupportedSchema);
             }
         } else {
@@ -104,7 +114,13 @@ pub fn apply(
 fn schema(conn: &Connection) -> Result<Vec<(String, String, String)>, StoreError> {
     let mut statement=conn.prepare("SELECT name,type,coalesce(sql,'') FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND name!='schema_migrations' ORDER BY name LIMIT 33").map_err(db)?;
     statement
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get::<_, String>(2)?.replace("\r\n", "\n"),
+            ))
+        })
         .map_err(db)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db)
@@ -116,6 +132,7 @@ fn validate_schema(conn: &Connection) -> Result<(), StoreError> {
     expected.execute_batch(SQL3).map_err(db)?;
     expected.execute_batch(SQL4).map_err(db)?;
     expected.execute_batch(SQL5).map_err(db)?;
+    expected.execute_batch(SQL6).map_err(db)?;
     if schema(conn)? != schema(&expected)? {
         return Err(StoreError::UnsupportedSchema);
     }

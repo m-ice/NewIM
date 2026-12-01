@@ -1,5 +1,5 @@
-use crate::friend::PendingFriend;
 use crate::{Result, Status, abi::MAX_EVENT_BYTES, codec, history, id, outbound::SendFlight};
+use crate::{friend::PendingFriend, friend_sync::FriendBootstrap};
 use newim_protocol::gateway::{self, GATEWAY_PATH, GATEWAY_SUBPROTOCOL, GatewaySubscription};
 use newim_sdk_core::{
     connection::{AuthCause, CommittedDirectory, Connection, Effect, Event, Failure, Ticket},
@@ -74,6 +74,19 @@ enum HostEvent {
     FriendRequest {
         request_id: String,
         request: newim_protocol::friend::Request,
+    },
+    SyncFriends {
+        request_id: String,
+        #[serde(default)]
+        refresh: bool,
+        limit: Option<usize>,
+    },
+    ListCachedFriends {
+        request_id: String,
+        collection: String,
+        after_id: Option<String>,
+        after_request_id: Option<String>,
+        limit: usize,
     },
     Credentials {
         operation: String,
@@ -185,6 +198,7 @@ pub(crate) struct Client {
     pub(crate) last_context: Option<SendContext>,
     pub(crate) sending: Option<SendFlight>,
     pub(crate) now_ms: u64,
+    pub(crate) friend_bootstrap: Option<FriendBootstrap>,
     random: u64,
     auth_expires_at: Option<u64>,
     next_store_operation: u64,
@@ -218,6 +232,7 @@ impl Client {
             last_context: None,
             sending: None,
             now_ms: 0,
+            friend_bootstrap: None,
             random: 0,
             auth_expires_at: None,
             next_store_operation,
@@ -378,6 +393,29 @@ impl Client {
                 }
                 self.start_friend(request_id, request)
             }
+            HostEvent::SyncFriends {
+                request_id,
+                refresh,
+                limit,
+            } => {
+                if self.auth_expires_at.is_none_or(|at| input.now_ms >= at) {
+                    return Err(Status::Busy);
+                }
+                self.start_friend_sync(request_id, refresh, limit)
+            }
+            HostEvent::ListCachedFriends {
+                request_id,
+                collection,
+                after_id,
+                after_request_id,
+                limit,
+            } => self.list_cached_friends(
+                &request_id,
+                &collection,
+                after_id,
+                after_request_id,
+                limit,
+            ),
             HostEvent::TakeMetrics => {
                 self.read(Action::Metrics)?;
                 if let Some(report) = self.connection.take_metrics_report() {
@@ -661,6 +699,7 @@ impl Client {
         self.advance_pending = None;
         self.auth_expires_at = None;
         self.last_context = None;
+        self.friend_bootstrap = None;
         if let Some(flight) = self.sending.take() {
             self.emit(json!({"type":"cancel","operation":flight.operation.to_string()}))?;
         }

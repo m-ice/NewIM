@@ -3,6 +3,7 @@
 mod conversation_sync;
 mod deadline;
 mod files;
+mod friend_cache;
 mod initialization;
 mod message_sync;
 mod migrations;

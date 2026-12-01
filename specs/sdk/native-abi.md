@@ -37,6 +37,8 @@
 | `resume_send`、`dismiss_send` | `clientId` 表示已持久化意图。继续鉴权恢复或移除终态项使用 SDK 出站队列规则。 |
 | `list_conversations`、`list_messages`、`list_pending` | `limit` 是页大小，`after` 是上一页返回的可选位点。`list_messages` 还需要 `conversationId`。 |
 | `friend_request` | `requestId` 关联本次调用。`request` 携带好友操作与其参数。 |
+| `sync_friends` | `requestId`、可选 `limit`（1 至 10）、可选 `refresh`。读取并提交一页好友同步。设 `refresh: true` 重新读取快照，后续续页省略该字段。 |
+| `list_cached_friends` | `requestId`、`collection`（`friends`、`incoming` 或 `outgoing`）、`limit`（1 至 10）。续页从上一页 `next` 取 `afterId`，读取申请时还取 `afterRequestId`。 |
 | `notification`、`take_metrics` | 通知携带 `marker`，平台收到的 `newim: sync` 触发常规刷新。指标按显式调用输出。 |
 
 `operation` 是 SDK 发出的十进制字符串，宿主需原样关联完成信息。WebSocket 订阅、消息帧
@@ -85,3 +87,13 @@ HTTP 动作给出请求方法、相对路径和原始正文字符串。WS 动作
 `FRIEND_WRITE_UNCONFIRMED`，调用方按原申请标识或增量页对账后决定重试。失败的读取
 可返回 `FRIEND_UNAVAILABLE`。换账号或退出后重新建立好友视图。应用页成功提交后才记录
 最后一项已处理修订，续读使用该值，保留十进制字符串。
+
+`friends_synced` 返回 `requestId`、已发布的 `revision` 和 `hasMore`。
+未发布任何视图时，修订为 null。设 `hasMore` 时请继续调用同步，直到读完。
+`cached_friends` 返回 `requestId`、`collection`、`revision`、`items` 和
+可空的 `next`。下一页位点包含 `id`，申请页还包含 `requestId`。如果多页读取
+期间发布修订发生变化，从新修订的首页重新读取。
+
+快照未发布、页面校验失败或本地写入失败时，仍返回前一份已提交的视图。
+同步失败沿用 `friend_failed`，其 `operation` 为 `sync`，本地无法提交时
+`code` 为 `FRIEND_CACHE_UNAVAILABLE`。重开同一账号会话后按已发布修订接续。

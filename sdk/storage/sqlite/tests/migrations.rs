@@ -208,6 +208,65 @@ fn populated_version_three_keeps_directory_and_discovers_old_messages() {
 }
 
 #[test]
+fn version_five_adds_an_empty_friend_view_without_losing_messages() {
+    upgrade_friend_cache(false);
+}
+
+#[test]
+fn friend_cache_migrates_existing_windows_line_endings() {
+    upgrade_friend_cache(true);
+}
+
+fn upgrade_friend_cache(windows_checkout: bool) {
+    let d = Directory::new();
+    legacy(&d);
+    let conn = d.db();
+    for (version, script, hash) in [
+        (2, migrations_source::SQL2, migrations_source::HASH2),
+        (3, migrations_source::SQL3, migrations_source::HASH3),
+        (4, migrations_source::SQL4, migrations_source::HASH4),
+        (5, migrations_source::SQL5, migrations_source::HASH5),
+    ] {
+        let script = if windows_checkout {
+            script.replace('\n', "\r\n")
+        } else {
+            script.to_owned()
+        };
+        conn.execute_batch(&script).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations VALUES(?,?,?)",
+            params![version, hash, script.as_bytes()],
+        )
+        .unwrap();
+    }
+    conn.execute_batch(
+        "PRAGMA user_version=5;
+        INSERT INTO messages VALUES('s3','alice','c3','room',3,0,1,'text',X'11');",
+    )
+    .unwrap();
+    drop(conn);
+
+    let mut store = d.open();
+    assert_eq!(
+        found(&mut store, 3).unwrap().payload,
+        Some(Blob(vec![0x11]))
+    );
+    let fence = store.fence().clone();
+    assert_eq!(store.friend_revision(&fence).unwrap(), None);
+    drop(store);
+    drop(d.open());
+    let hash: String = d
+        .db()
+        .query_row(
+            "SELECT checksum FROM schema_migrations WHERE version=6",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(hash, migrations_source::HASH6);
+}
+
+#[test]
 fn future_tampered_and_interrupted_migrations() {
     let d = Directory::new();
     legacy(&d);

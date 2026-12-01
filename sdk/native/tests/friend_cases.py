@@ -142,3 +142,107 @@ def exercise_friends(connect):
             require(any(item["type"] == "ready" for item in observed), "friend session re-authenticated")
 
     print("native friend operations passed across accounts and TLS devices", flush=True)
+
+
+def read_cache(driver, collection="friends", limit=10, **after):
+    page, = driver.event("list_cached_friends", requestId="cache", collection=collection,
+                         limit=limit, **after)
+    require(page["type"] == "cached_friends" and page["requestId"] == "cache" and
+            page["collection"] == collection, "cached friend response identity")
+    return page
+
+
+def sync_page(driver, **options):
+    progress, = driver.event("sync_friends", requestId="cached-sync", **options)
+    require(progress["type"] == "friends_synced" and progress["requestId"] == "cached-sync",
+            "cached friend progress identity")
+    return progress
+
+
+def accept_as(driver, role, request_id):
+    status, _ = driver.http(
+        role, "/api/v1/friends/applications/respond",
+        json.dumps({"applicantId": ALICE, "requestId": request_id, "decision": "accept"}),
+    )
+    require(status == 200, "second account approved through TLS")
+
+
+def exercise_friend_cache(connect):
+    with connect("phone", ALICE) as driver:
+        call(driver, 1, "apply", requestId="cache-bob", peerId=BOB)
+        accept_as(driver, "peer", "cache-bob")
+        call(driver, 11, "remark", peerId=BOB, remark="删除前的备注")
+        call(driver, 2, "apply", requestId="cache-observer", peerId=OBSERVER)
+        accept_as(driver, "observer", "cache-observer")
+        anchor = sync_page(driver)
+        require(anchor["hasMore"] and anchor["revision"] is None, "anchor is not publishable")
+        staged = sync_page(driver, limit=1)
+        require(staged["hasMore"] and staged["revision"] is None, "first stage keeps the view hidden")
+
+        require(call(driver, 3, "remove", peerId=BOB)["removed"], "remove the first staged friend")
+        call(driver, 4, "remark", peerId=OBSERVER, remark="取页后更新")
+        call(driver, 5, "apply", requestId="cache-rejoin", peerId=BOB)
+        accept_as(driver, "peer", "cache-rejoin")
+        require(read_cache(driver)["items"] == [], "changes and lists remain unpublished during bootstrap")
+        for _ in range(12):
+            progress = sync_page(driver)
+            if not progress["hasMore"]:
+                break
+        else:
+            raise AssertionError("friend cache bootstrap did not reach the head")
+        published = read_cache(driver)
+        require(progress["revision"] == published["revision"], "publication includes its revision")
+        require([(row["profile"]["userId"], row["remark"]) for row in published["items"]] ==
+                [(BOB, ""), (OBSERVER, "取页后更新")], "published view reconciles removal, re-add and remark")
+        first = read_cache(driver, limit=1)
+        require(first["next"] == {"id": BOB}, "friend cache provides a stable continuation key")
+        tail = read_cache(driver, afterId=first["next"]["id"])
+        require(tail["items"][0]["profile"]["userId"] == OBSERVER and tail["next"] is None,
+                "friend cache list uses the tail ID to continue")
+        applications = read_cache(driver, collection="outgoing", limit=1)
+        tail = applications["next"]
+        require(len(applications["items"]) == 1 and tail["id"] == ALICE and
+                bool(tail["requestId"]), "application cache emits a composite cursor")
+        continued = read_cache(driver, collection="outgoing", limit=1,
+                               afterId=tail["id"], afterRequestId=tail["requestId"])
+        require(continued["items"] and continued["items"][0]["requestId"] > tail["requestId"],
+                "application cache resumes in key order")
+
+        require(call(driver, 6, "remove", peerId=BOB)["removed"], "commit deletion before held delta")
+        effect, = driver.step({"type": "sync_friends", "requestId": "held"})
+        status, body = driver.http("phone", effect["path"], effect["body"])
+        require(status == 200 and json.loads(effect["body"])["afterRevision"] == published["revision"],
+                "incremental page starts at the published revision")
+        overfull = json.loads(body)
+        overfull["page"]["items"] *= 12
+        failed, = driver.step({"type": "http", "operation": effect["operation"],
+                               "status": status, "verified": True, "body": json.dumps(overfull)})
+        require(failed["type"] == "friend_failed" and failed["code"] == "FRIEND_UNAVAILABLE",
+                "an oversized delta is rejected before a cache transaction")
+        require(read_cache(driver) == published, "oversized delta left the view and cursor unchanged")
+        effect, = driver.step({"type": "sync_friends", "requestId": "interrupted"})
+        status, body = driver.http("phone", effect["path"], effect["body"])
+        interrupted = driver.step({"type": "network_lost"})
+        require(any(event["type"] == "friend_failed" and event["requestId"] == "interrupted"
+                    for event in interrupted), "disconnect cancels pending cache work")
+        driver.run(interrupted)
+        require(not driver.step({"type": "http", "operation": effect["operation"], "status": status,
+                                 "verified": True, "body": body}, status=1),
+                "disconnected callback cannot advance the checkpoint")
+
+    with connect("phone", ALICE) as reopened:
+        require(read_cache(reopened) == published, "reopened view retains the last committed revision")
+        effect, = reopened.step({"type": "sync_friends", "requestId": "reopen"})
+        require(json.loads(effect["body"])["afterRevision"] == published["revision"],
+                "restart resumes from the durable cursor")
+        updated, = reopened.run([effect])
+        page = read_cache(reopened, limit=1)
+        require(updated["revision"] == page["revision"] != published["revision"] and
+                page["items"][0]["profile"]["userId"] == OBSERVER and page["next"] is None,
+                "first resumed page commits the deletion and preserves the existing friend")
+
+    with connect("observer", OBSERVER) as other:
+        require(read_cache(other)["items"] == [] and read_cache(other)["revision"] is None,
+                "another account cannot read the owner's cache")
+
+    print("native friend cache verified publication, rejected pages, disconnect and durable resume", flush=True)

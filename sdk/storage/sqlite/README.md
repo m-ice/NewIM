@@ -28,6 +28,13 @@ A new quarantine name is required for every new incident. If a rebuild was inter
 
 See [ADR 0005](../../../docs/adr/0005-local-store.md) and [dependency review](../../../docs/dependencies/local-store.md).
 
+Migration 6 adds the account's friend view. Snapshot records and catch-up pages sit in a
+private slot until publication. A transaction advances the published revision together with
+the row changes. Reopening uses the published slot and revision. A rebuilt account starts
+with an empty cache and loads the view from the server.
+Migration scripts are checked out as LF. Existing migration ledgers and schema definitions
+with Windows line endings are recognized by comparing the same SQL after normalizing CRLF.
+
 ## Pending outbox CAS adapter
 
 The native adapter implements the additive `PendingMutationStore` port in `operations.rs`:

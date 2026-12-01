@@ -5,6 +5,7 @@ mod abi;
 mod client;
 mod codec;
 mod friend;
+mod friend_sync;
 mod history;
 mod outbound;
 mod view;

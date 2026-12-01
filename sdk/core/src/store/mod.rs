@@ -1,9 +1,11 @@
 //! 原子本地存储端口 / Atomic local storage port, independent of physical storage.
 
 mod conversation_sync;
+mod friend_cache;
 mod message_sync;
 mod validation;
 pub use conversation_sync::*;
+pub use friend_cache::*;
 pub use message_sync::*;
 pub use validation::{request_bytes, validate_request};
 

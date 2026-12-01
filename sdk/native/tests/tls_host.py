@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 from build_host import build_host
-from friend_cases import exercise_friends
+from friend_cases import exercise_friend_cache, exercise_friends
 
 ACCOUNT = "sdk_bridge_alice"
 ROOM = "sdk_bridge_group_00"
@@ -357,6 +357,7 @@ def main():
                     native.finish()
 
             exercise_friends(connect_friend)
+            exercise_friend_cache(connect_friend)
             with Pipe([str(host), "--relay", os.fspath(root), ACCOUNT]) as native:
                 driver = Driver(native, tls)
                 exercise(driver)
