@@ -1,3 +1,4 @@
+use crate::friend::PendingFriend;
 use crate::{Result, Status, abi::MAX_EVENT_BYTES, codec, history, id, outbound::SendFlight};
 use newim_protocol::gateway::{self, GATEWAY_PATH, GATEWAY_SUBPROTOCOL, GatewaySubscription};
 use newim_sdk_core::{
@@ -69,6 +70,10 @@ enum HostEvent {
     ListConversations {
         after: Option<String>,
         limit: usize,
+    },
+    FriendRequest {
+        request_id: String,
+        request: newim_protocol::friend::Request,
     },
     Credentials {
         operation: String,
@@ -143,6 +148,7 @@ pub(crate) enum Work {
     Directory(Ticket, InFlightPage, DirectoryPurpose),
     History(Ticket, history_core::InFlightPage),
     Visibility(Ticket, history::VisibilityRequest),
+    Friend(Ticket, PendingFriend),
 }
 
 impl Work {
@@ -151,7 +157,8 @@ impl Work {
             Self::Credentials(ticket)
             | Self::Directory(ticket, ..)
             | Self::History(ticket, _)
-            | Self::Visibility(ticket, _) => ticket,
+            | Self::Visibility(ticket, _)
+            | Self::Friend(ticket, _) => ticket,
         }
     }
 }
@@ -362,6 +369,15 @@ impl Client {
                 limit,
             } => self.list_messages(&conversation_id, after.as_deref(), limit),
             HostEvent::ListConversations { after, limit } => self.list_conversations(after, limit),
+            HostEvent::FriendRequest {
+                request_id,
+                request,
+            } => {
+                if self.auth_expires_at.is_none_or(|at| input.now_ms >= at) {
+                    return Err(Status::Busy);
+                }
+                self.start_friend(request_id, request)
+            }
             HostEvent::TakeMetrics => {
                 self.read(Action::Metrics)?;
                 if let Some(report) = self.connection.take_metrics_report() {
@@ -500,6 +516,18 @@ impl Client {
                         .map(|socket| socket.ticket.clone())
                         .ok_or(Status::InvalidInput)?,
                 };
+                if matches!(self.requests.get(&op), Some(Work::Friend(..))) {
+                    if !self.connection.accepts(&ticket) {
+                        return Err(Status::InvalidInput);
+                    }
+                    let Some(Work::Friend(_, pending)) = self.requests.remove(&op) else {
+                        return Err(Status::InternalFailure);
+                    };
+                    self.fail_friend(&pending, pending.interruption_code())?;
+                    if !matches!(Failure::from(reason), Failure::Authentication(_)) {
+                        return Ok(());
+                    }
+                }
                 self.update(Event::Failed {
                     ticket: &ticket,
                     failure: reason.into(),
@@ -653,8 +681,16 @@ impl Client {
             .map(|(&op, _)| op)
             .collect();
         for op in cancelled {
-            if let Some(Work::History(_, flight)) = self.requests.remove(&op) {
-                cleanup = self.interrupt_history(&flight).and(cleanup);
+            match self.requests.remove(&op) {
+                Some(Work::History(_, flight)) => {
+                    cleanup = self.interrupt_history(&flight).and(cleanup);
+                }
+                Some(Work::Friend(_, pending)) => {
+                    cleanup = self
+                        .fail_friend(&pending, pending.interruption_code())
+                        .and(cleanup);
+                }
+                _ => {}
             }
             self.emit(json!({"type":"cancel","operation":op.to_string()}))?;
         }
@@ -712,6 +748,7 @@ impl Client {
             Work::Visibility(_, request) => {
                 self.visibility_response(&ticket, request, status, body)
             }
+            Work::Friend(_, pending) => self.friend_response(&ticket, &pending, status, body),
             _ => Err(Status::InternalFailure),
         }
     }

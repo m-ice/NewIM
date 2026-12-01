@@ -23,6 +23,7 @@ import (
 )
 
 const connectionEmptyRoom = "sdk_bridge_group_empty"
+const friendObserver = "sdk_bridge_observer"
 
 type connectionCredential struct {
 	UserID    string    `json:"userId"`
@@ -199,6 +200,7 @@ func runConnectionSDKBridge(t *testing.T, migration, messages int, observed bool
 
 	phase = "gateway"
 	gatewayConfig := map[string]string{
+		"NEWIM_FRIEND_HTTP":                                   "1",
 		"NEWIM_CONVERSATION_READ_SYNC":                        "1",
 		"NEWIM_CONVERSATION_ACCOUNT_SETTINGS":                 "1",
 		"NEWIM_TLS_MESSAGE_IP_ATTEMPTS_PER_MINUTE":            "512",
@@ -218,11 +220,13 @@ func runConnectionSDKBridge(t *testing.T, migration, messages int, observed bool
 	shortIssuer := f.server("1", map[string]string{"NEWIM_AUTH_ISSUER_TTL_SECONDS": "1"})
 	provision(t, f, server, bridgeAccount)
 	provision(t, f, server, bridgePeer)
+	provision(t, f, server, friendObserver)
 	phone := admitConnectionDevice(t, f, server, bridgeAccount, "phone", "phone")
 	tablet := admitConnectionDevice(t, f, server, bridgeAccount, "tablet", "tablet")
 	peer := admitConnectionDevice(t, f, server, bridgePeer, "phone", "phone")
+	observer := admitConnectionDevice(t, f, server, friendObserver, "phone", "phone")
 	short := issueConnectionToken(t, f, shortIssuer, phone)
-	tokens := map[string]string{"phone": phone.Token, "next": tablet.Token, "peer": peer.Token}
+	tokens := map[string]string{"phone": phone.Token, "next": tablet.Token, "peer": peer.Token, "observer": observer.Token}
 	if observed {
 		tokens["unauthenticated"] = ""
 	}
@@ -281,17 +285,29 @@ func runConnectionSDKBridge(t *testing.T, migration, messages int, observed bool
 			if !observed {
 				t.Fatal("native credential fixture is disabled")
 			}
-			credential := f.call(gateway, http.MethodPost, bootstrapPath, phone.Token, []byte(`{"limit":1}`), nil)
+			device := phone
+			switch value {
+			case "", "phone":
+			case "next":
+				device = tablet
+			case "peer":
+				device = peer
+			case "observer":
+				device = observer
+			default:
+				t.Fatal("unknown fixture device role")
+			}
+			credential := f.call(gateway, http.MethodPost, bootstrapPath, device.Token, []byte(`{"limit":1}`), nil)
 			requireStatus(t, credential, http.StatusOK)
 			if !credential.verified {
 				t.Fatal("native credential probe did not use verified TLS")
 			}
-			session, err := f.auth.AuthenticateBearer(ctx, phone.Token)
+			session, err := f.auth.AuthenticateBearer(ctx, device.Token)
 			must(t, err)
-			if session.UserID() != phone.UserID || time.Until(phone.ExpiresAt) <= 0 {
+			if session.UserID() != device.UserID || time.Until(device.ExpiresAt) <= 0 {
 				t.Fatal("native credential fixture identity expired or changed")
 			}
-			mustBridgeWrite(t, fmt.Sprintf("CREDENTIAL\t%s\t%d", session.UserID(), time.Until(phone.ExpiresAt).Milliseconds()))
+			mustBridgeWrite(t, fmt.Sprintf("CREDENTIAL\t%s\t%d", session.UserID(), time.Until(device.ExpiresAt).Milliseconds()))
 		case "OBS_SEND":
 			if !observed {
 				t.Fatal("send trace fixture is disabled")

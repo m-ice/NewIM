@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 	protocol "github.com/m-ice/NewIM/core/protocol/go"
+	"github.com/m-ice/NewIM/server/friendhttp"
 	"github.com/m-ice/NewIM/server/group"
 	syncmessage "github.com/m-ice/NewIM/server/sync/message"
 )
@@ -123,12 +124,16 @@ func forwardMessageSDKRequest(t *testing.T, f *fixture, gateway *process, tokens
 	}
 	member, method, path, encoded := parts[1], parts[2], parts[3], parts[4]
 	isSend := method == http.MethodPost && path == sendPath
+	isFriend := method == http.MethodPost && friendhttp.ContainsRoute(path)
 	token, ok := tokens[member]
 	limit := bridgeBodyLimit
 	if isSend {
 		limit = protocol.MaxFrameBytes
 	}
-	if !ok || len(encoded) > 2*limit || (!isSend && !allowedAccountSDKRoute(method, path)) {
+	if isFriend {
+		limit = 16 * 1024
+	}
+	if !ok || len(encoded) > 2*limit || (!isSend && !isFriend && !allowedAccountSDKRoute(method, path)) {
 		t.Fatal("invalid message SDK fixture request")
 	}
 	var body []byte
@@ -143,6 +148,9 @@ func forwardMessageSDKRequest(t *testing.T, f *fixture, gateway *process, tokens
 	responseLimit := bridgePageLimit
 	if path == messageSDKDelta {
 		responseLimit = syncmessage.MaxResponseBytes
+	}
+	if isFriend {
+		responseLimit = 480 * 1024
 	}
 	if reply.err != nil || !reply.verified || len(reply.body) > responseLimit {
 		t.Fatalf("message SDK fixture TLS response unavailable: status=%d verified=%t", reply.status, reply.verified)

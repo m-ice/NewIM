@@ -36,6 +36,7 @@
 | `queue_send` | `body` 为当前协议的发送帧文本。先提交待发意图，再返回网络动作。 |
 | `resume_send`、`dismiss_send` | `clientId` 表示已持久化意图。继续鉴权恢复或移除终态项使用 SDK 出站队列规则。 |
 | `list_conversations`、`list_messages`、`list_pending` | `limit` 是页大小，`after` 是上一页返回的可选位点。`list_messages` 还需要 `conversationId`。 |
+| `friend_request` | `requestId` 关联本次调用。`request` 携带好友操作与其参数。 |
 | `notification`、`take_metrics` | 通知携带 `marker`，平台收到的 `newim: sync` 触发常规刷新。指标按显式调用输出。 |
 
 `operation` 是 SDK 发出的十进制字符串，宿主需原样关联完成信息。WebSocket 订阅、消息帧
@@ -61,3 +62,26 @@ HTTP 动作给出请求方法、相对路径和原始正文字符串。WS 动作
 `send_queued` 表示本地意图已持久化，`send_ack` 表示权威回执已和本地意图一并提交。
 `send_wait` 提供下一尝试时间，`send_failed` 提供固定失败码。宿主使用 `tick` 驱动到期工作。
 关闭或重启能保留已持久化的待发项。重新打开会读取 SQLite 已提交的操作编号与消息位点。
+
+## 好友请求
+
+`friend_request` 的外层 `requestId` 是至多 128 字节的字母、数字、下划线或短横线字符串。
+内层 `request` 采用 [好友 TLS 接口](../friend/relationships.md) 的字段。申请操作内的
+`requestId` 是服务端幂等标识。SDK 会话就绪后可以提交一次好友请求，上一请求完成后再提交
+下一次。列表和变更页的 `limit` 为 1 至 10，缺省为 10。
+
+| `request.operation` | 参数 | `result` 字段 |
+| --- | --- | --- |
+| `apply` | `requestId`、`peerId`、可选 `message` | `application` |
+| `respond` | `applicantId`、`requestId`、`decision` | `application` |
+| `list_applications` | `direction`、可选的双游标 `afterApplicantId` 和 `afterRequestId`、可选 `limit` | `page` |
+| `list` | 可选 `afterPeerId`、`excludeBlocked`、`limit` | `page` |
+| `remark` | `peerId`、`remark` | `friend` |
+| `remove` | `peerId` | `removed` |
+| `changes` | `afterRevision`、可选 `limit` | `page` |
+
+`friend_result` 返回外层 `requestId`、`operation` 和 `result`。`friend_failed`
+回送相同标识和稳定错误 `code`。写入遇到中断或响应无法确认时返回
+`FRIEND_WRITE_UNCONFIRMED`，调用方按原申请标识或增量页对账后决定重试。失败的读取
+可返回 `FRIEND_UNAVAILABLE`。换账号或退出后重新建立好友视图。应用页成功提交后才记录
+最后一项已处理修订，续读使用该值，保留十进制字符串。

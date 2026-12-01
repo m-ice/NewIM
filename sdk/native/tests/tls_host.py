@@ -1,7 +1,7 @@
 """Drive the linked C host through the existing owned PostgreSQL/TLS fixture."""
 
 from collections import deque
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 import json
 import os
@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from build_host import build_host
+from friend_cases import exercise_friends
 
 ACCOUNT = "sdk_bridge_alice"
 ROOM = "sdk_bridge_group_00"
@@ -71,9 +72,11 @@ def wire(client, text):
 
 
 class Driver:
-    def __init__(self, native, tls):
+    def __init__(self, native, tls, role="phone", account=ACCOUNT):
         self.native = native
         self.tls = tls
+        self.role = role
+        self.account = account
         self.clock = 100
         self.socket = None
         self.subscriptions = []
@@ -115,8 +118,8 @@ class Driver:
             operation = effect.get("operation")
             match kind:
                 case "credentials_required":
-                    tag, account, ttl = self.tls.request("NATIVE_CREDENTIAL").split("\t", 2)
-                    require(tag == "CREDENTIAL" and account == ACCOUNT and int(ttl) > 0,
+                    tag, account, ttl = self.tls.request(f"NATIVE_CREDENTIAL\t{self.role}").split("\t", 2)
+                    require(tag == "CREDENTIAL" and account == self.account and int(ttl) > 0,
                             "verified credential identity")
                     credentials = {"type": "credentials", "operation": operation,
                                    "account": account, "verified": True,
@@ -129,12 +132,12 @@ class Driver:
                 case "http" if effect["path"] == hold_http:
                     observations.append(effect)
                 case "http":
-                    code, body = self.http("phone", effect["path"], effect["body"])
+                    code, body = self.http(self.role, effect["path"], effect["body"])
                     pending.extend(self.step({"type": "http", "operation": operation,
                                               "status": code, "verified": True, "body": body}))
                 case "open_socket":
                     require(self.socket is None, "open a second active fixture socket")
-                    require(self.tls.request("SOCKET\tphone") == "SOCKET\t101\tnewim.v1",
+                    require(self.tls.request(f"SOCKET\t{self.role}") == "SOCKET\t101\tnewim.v1",
                             "verified WSS upgrade")
                     self.socket = operation
                     pending.extend(self.step({"type": "socket_opened", "operation": operation,
@@ -341,12 +344,25 @@ def main():
         host = build_host(parent)
         root = parent / "account"
         root.mkdir(mode=0o700)
-        with Pipe([str(host), "--relay", os.fspath(root), ACCOUNT]) as native, Pipe(go_fixture) as tls:
-            driver = Driver(native, tls)
-            exercise(driver)
-            exercise_authentication_recovery(driver, root)
-            exercise_logout_during_history(driver, root)
-            native.finish()
+        with Pipe(go_fixture) as tls:
+            @contextmanager
+            def connect_friend(role, account):
+                partition = parent / f"friend-{role}"
+                partition.mkdir(mode=0o700, exist_ok=True)
+                with Pipe([str(host), "--relay", os.fspath(partition), account]) as native:
+                    driver = Driver(native, tls, role, account)
+                    ready(driver.event("network_available"), "friend SDK session reached ready")
+                    yield driver
+                    driver.event("logout")
+                    native.finish()
+
+            exercise_friends(connect_friend)
+            with Pipe([str(host), "--relay", os.fspath(root), ACCOUNT]) as native:
+                driver = Driver(native, tls)
+                exercise(driver)
+                exercise_authentication_recovery(driver, root)
+                exercise_logout_during_history(driver, root)
+                native.finish()
             tls.finish(expect_pass=True)
     print("native C ABI, SQLite and TLS recovery passed")
 

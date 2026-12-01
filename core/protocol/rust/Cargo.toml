@@ -5,4 +5,5 @@ edition = "2024"
 publish = false
 
 [dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", default-features = false, features = ["std", "raw_value"] }
