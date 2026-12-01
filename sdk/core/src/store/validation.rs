@@ -165,6 +165,9 @@ fn sync_query(query: &ConversationSyncQuery) -> bool {
         ConversationSyncQuery::Published { after, limit: n } => {
             limit(*n) && after.as_ref().is_none_or(|key| id(key))
         }
+        ConversationSyncQuery::PublishedPinnedFirst { after, limit: n } => {
+            limit(*n) && after.as_ref().is_none_or(|key| id(&key.conversation_id))
+        }
     }
 }
 
@@ -508,6 +511,13 @@ impl Writer {
                     ConversationSyncQuery::Published { after, limit } => {
                         self.number(2);
                         self.optional_text(after.as_deref());
+                        self.number(*limit as u64);
+                    }
+                    ConversationSyncQuery::PublishedPinnedFirst { after, limit } => {
+                        self.number(3);
+                        self.optional_text(
+                            after.as_ref().map(PinnedFirstCursor::encode).as_deref(),
+                        );
                         self.number(*limit as u64);
                     }
                 }

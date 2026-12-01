@@ -24,6 +24,7 @@ import (
 
 const connectionEmptyRoom = "sdk_bridge_group_empty"
 const friendObserver = "sdk_bridge_observer"
+const connectionSDKCommandLimit = 192
 
 type connectionCredential struct {
 	UserID    string    `json:"userId"`
@@ -244,7 +245,7 @@ func runConnectionSDKBridge(t *testing.T, migration, messages int, observed bool
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 4096), 2*protocol.MaxFrameBytes+256)
 	mustBridgeWrite(t, "READY")
-	for range messageSDKLimit {
+	for range connectionSDKCommandLimit {
 		phase = "transport"
 		if !scanner.Scan() {
 			t.Fatal("SDK connection fixture input ended before QUIT")

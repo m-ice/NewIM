@@ -8,6 +8,7 @@ mod friend;
 mod friend_sync;
 mod history;
 mod outbound;
+mod settings;
 mod view;
 
 pub use abi::*;

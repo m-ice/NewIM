@@ -140,7 +140,8 @@ func allowedAccountSDKRoute(method, path string) bool {
 		"/api/v1/conversations/" + bridgeRoom + "/read",
 		"/api/v1/conversations/" + bridgeRoom + "/clear", "/api/v1/conversations/" + bridgeRoom + "/delete":
 		return method == http.MethodPost
-	case "/api/v1/conversations/" + bridgeRoom + "/settings":
+	case "/api/v1/conversations/" + bridgeRoom + "/settings",
+		"/api/v1/conversations/" + connectionEmptyRoom + "/settings":
 		return method == http.MethodGet || method == http.MethodPatch
 	default:
 		return false

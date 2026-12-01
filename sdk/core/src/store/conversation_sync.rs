@@ -77,6 +77,37 @@ pub enum ConversationSyncQuery {
         after: Option<String>,
         limit: usize,
     },
+    /// Read the published directory with pinned conversations first.
+    PublishedPinnedFirst {
+        after: Option<PinnedFirstCursor>,
+        limit: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedFirstCursor {
+    pub pinned: bool,
+    pub conversation_id: String,
+}
+
+impl PinnedFirstCursor {
+    pub fn decode(token: &str) -> Option<Self> {
+        let (group, id) = token.split_once(':')?;
+        let pinned = match group {
+            "p" => true,
+            "u" => false,
+            _ => return None,
+        };
+        validation::valid_identity(id).then(|| Self {
+            pinned,
+            conversation_id: id.to_owned(),
+        })
+    }
+
+    pub fn encode(&self) -> String {
+        let group = if self.pinned { 'p' } else { 'u' };
+        format!("{group}:{}", self.conversation_id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

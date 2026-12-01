@@ -59,9 +59,23 @@ impl Client {
                         "items":items,"next":page.next.map(|seq| seq.to_string())}))
     }
 
-    pub(crate) fn list_conversations(&mut self, after: Option<String>, limit: usize) -> Result<()> {
+    pub(crate) fn list_conversations(
+        &mut self,
+        after: Option<String>,
+        limit: usize,
+        pinned_first: bool,
+    ) -> Result<()> {
         self.authorize_local_read()?;
-        let page = self.directory_snapshot(ConversationSyncQuery::Published { after, limit })?;
+        let query = if pinned_first {
+            let after = after
+                .as_deref()
+                .map(|cursor| PinnedFirstCursor::decode(cursor).ok_or(Status::InvalidInput))
+                .transpose()?;
+            ConversationSyncQuery::PublishedPinnedFirst { after, limit }
+        } else {
+            ConversationSyncQuery::Published { after, limit }
+        };
+        let page = self.directory_snapshot(query)?;
         let mut items = Vec::with_capacity(page.items.len());
         for item in page.items {
             let ConversationSyncChange::Upsert(summary) = item.change else {

@@ -1,5 +1,8 @@
-use crate::{Result, Status, abi::MAX_EVENT_BYTES, codec, history, id, outbound::SendFlight};
-use crate::{friend::PendingFriend, friend_sync::FriendBootstrap};
+use crate::{
+    Result, Status, abi::MAX_EVENT_BYTES, codec, friend::PendingFriend,
+    friend_sync::FriendBootstrap, history, id, outbound::SendFlight, settings::SettingsRequest,
+};
+use newim_protocol::conversation_sync::SettingsPatch;
 use newim_protocol::gateway::{self, GATEWAY_PATH, GATEWAY_SUBPROTOCOL, GatewaySubscription};
 use newim_sdk_core::{
     connection::{AuthCause, CommittedDirectory, Connection, Effect, Event, Failure, Ticket},
@@ -70,6 +73,20 @@ enum HostEvent {
     ListConversations {
         after: Option<String>,
         limit: usize,
+        #[serde(default)]
+        pinned_first: bool,
+    },
+    GetConversationSettings {
+        request_id: String,
+        conversation_id: String,
+    },
+    UpdateConversationSettings {
+        request_id: String,
+        conversation_id: String,
+        expected_version: String,
+        pinned: Option<bool>,
+        muted: Option<bool>,
+        draft: Option<String>,
     },
     FriendRequest {
         request_id: String,
@@ -161,6 +178,7 @@ pub(crate) enum Work {
     Directory(Ticket, InFlightPage, DirectoryPurpose),
     History(Ticket, history_core::InFlightPage),
     Visibility(Ticket, history::VisibilityRequest),
+    Settings(Ticket, SettingsRequest),
     Friend(Ticket, PendingFriend),
 }
 
@@ -171,6 +189,7 @@ impl Work {
             | Self::Directory(ticket, ..)
             | Self::History(ticket, _)
             | Self::Visibility(ticket, _)
+            | Self::Settings(ticket, _)
             | Self::Friend(ticket, _) => ticket,
         }
     }
@@ -299,9 +318,19 @@ impl Client {
         path: &'static str,
         body: String,
     ) -> Result<()> {
+        self.start_http_request(work, "POST", path, body)
+    }
+
+    pub(crate) fn start_http_request(
+        &mut self,
+        work: Work,
+        method: &'static str,
+        path: &str,
+        body: String,
+    ) -> Result<()> {
         let operation = id()?;
         self.emit(json!({
-            "type": "http", "operation": operation.to_string(), "method": "POST",
+            "type": "http", "operation": operation.to_string(), "method": method,
             "path": path, "body": body,
         }))?;
         self.requests.insert(operation, work);
@@ -383,7 +412,39 @@ impl Client {
                 after,
                 limit,
             } => self.list_messages(&conversation_id, after.as_deref(), limit),
-            HostEvent::ListConversations { after, limit } => self.list_conversations(after, limit),
+            HostEvent::ListConversations {
+                after,
+                limit,
+                pinned_first,
+            } => self.list_conversations(after, limit, pinned_first),
+            HostEvent::GetConversationSettings {
+                request_id,
+                conversation_id,
+            } => self.request_settings(settings_request(request_id, conversation_id, false)?, None),
+            HostEvent::UpdateConversationSettings {
+                request_id,
+                conversation_id,
+                expected_version,
+                pinned,
+                muted,
+                draft,
+            } => {
+                let expected = expected_version
+                    .parse::<u64>()
+                    .map_err(|_| Status::InvalidInput)?;
+                if expected.to_string() != expected_version {
+                    return Err(Status::InvalidInput);
+                }
+                self.request_settings(
+                    settings_request(request_id, conversation_id, true)?,
+                    Some(SettingsPatch {
+                        expected_version: expected,
+                        pinned,
+                        muted,
+                        draft: draft.as_deref(),
+                    }),
+                )
+            }
             HostEvent::FriendRequest {
                 request_id,
                 request,
@@ -554,14 +615,22 @@ impl Client {
                         .map(|socket| socket.ticket.clone())
                         .ok_or(Status::InvalidInput)?,
                 };
-                if matches!(self.requests.get(&op), Some(Work::Friend(..))) {
+                if matches!(
+                    self.requests.get(&op),
+                    Some(Work::Settings(..) | Work::Friend(..))
+                ) {
                     if !self.connection.accepts(&ticket) {
                         return Err(Status::InvalidInput);
                     }
-                    let Some(Work::Friend(_, pending)) = self.requests.remove(&op) else {
-                        return Err(Status::InternalFailure);
-                    };
-                    self.fail_friend(&pending, pending.interruption_code())?;
+                    match self.requests.remove(&op) {
+                        Some(Work::Settings(_, request)) => {
+                            self.fail_settings(&request, request.interruption_code())
+                        }
+                        Some(Work::Friend(_, request)) => {
+                            self.fail_friend(&request, request.interruption_code())
+                        }
+                        _ => Err(Status::InternalFailure),
+                    }?;
                     if !matches!(Failure::from(reason), Failure::Authentication(_)) {
                         return Ok(());
                     }
@@ -724,6 +793,11 @@ impl Client {
                 Some(Work::History(_, flight)) => {
                     cleanup = self.interrupt_history(&flight).and(cleanup);
                 }
+                Some(Work::Settings(_, request)) => {
+                    cleanup = self
+                        .fail_settings(&request, request.interruption_code())
+                        .and(cleanup);
+                }
                 Some(Work::Friend(_, pending)) => {
                     cleanup = self
                         .fail_friend(&pending, pending.interruption_code())
@@ -787,6 +861,7 @@ impl Client {
             Work::Visibility(_, request) => {
                 self.visibility_response(&ticket, request, status, body)
             }
+            Work::Settings(_, request) => self.settings_response(&ticket, &request, status, body),
             Work::Friend(_, pending) => self.friend_response(&ticket, &pending, status, body),
             _ => Err(Status::InternalFailure),
         }
@@ -883,4 +958,17 @@ impl Client {
         };
         self.update(Event::Failed { ticket, failure })
     }
+}
+
+fn settings_request(
+    request_id: String,
+    conversation_id: String,
+    write: bool,
+) -> Result<SettingsRequest> {
+    operation(&request_id)?;
+    Ok(SettingsRequest {
+        request_id,
+        conversation_id,
+        write,
+    })
 }

@@ -21,6 +21,18 @@ fn published(s: &mut SqliteStore, after: Option<String>, limit: usize) -> Conver
     read(s, ConversationSyncQuery::Published { after, limit })
 }
 
+fn pinned_first(
+    s: &mut SqliteStore,
+    after: Option<&str>,
+    limit: usize,
+) -> ConversationSyncSnapshot {
+    let after = after.map(|token| PinnedFirstCursor::decode(token).unwrap());
+    read(
+        s,
+        ConversationSyncQuery::PublishedPinnedFirst { after, limit },
+    )
+}
+
 fn change(snapshot: &ConversationSyncSnapshot, mutation: ConversationSyncMutation) -> Action {
     Action::ApplyConversationSync(ConversationSyncBatch {
         expected_revision: snapshot.revision,
@@ -384,6 +396,73 @@ fn history_floor_survives_removal_reopen_and_absent_bootstrap() {
     assert_eq!(restored.items.len(), 2);
     expect_legacy_history(&restored.items[0], 11);
     expect_legacy_history(&restored.items[1], 7);
+}
+
+#[test]
+fn pinned_first_pages_follow_committed_settings() {
+    let d = Directory::new();
+    let mut s = d.open();
+    let mut regular = cleared("d", 1, 0);
+    let ConversationSyncChange::Upsert(summary) = &mut regular.change else {
+        unreachable!()
+    };
+    summary.settings.as_mut().unwrap().pinned = false;
+    let initial = current(&mut s);
+    assert!(
+        run(
+            &mut s,
+            1,
+            page(
+                &initial,
+                1,
+                true,
+                vec![
+                    upsert("a", 1),
+                    remove("b", 1),
+                    cleared("c", 1, 0),
+                    regular.clone(),
+                    cleared("z", 1, 0),
+                ]
+            )
+        )
+        .is_ok()
+    );
+    assert!(pinned_first(&mut s, None, 1).items.is_empty());
+    let staged = current(&mut s);
+    run(&mut s, 2, page(&staged, 2, false, vec![])).unwrap();
+
+    let legacy = published(&mut s, None, 1);
+    assert_eq!(legacy.items, vec![upsert("a", 1)]);
+    assert_eq!(legacy.next.as_deref(), Some("a"));
+
+    let first = pinned_first(&mut s, None, 1);
+    assert_eq!(first.items, vec![cleared("c", 1, 0)]);
+    assert_eq!(first.next.as_deref(), Some("p:c"));
+    let middle = pinned_first(&mut s, first.next.as_deref(), 2);
+    assert_eq!(middle.items, vec![cleared("z", 1, 0), upsert("a", 1)]);
+    assert_eq!(middle.next.as_deref(), Some("u:a"));
+    let last = pinned_first(&mut s, middle.next.as_deref(), 1);
+    assert_eq!(last.items, vec![regular]);
+    assert_eq!(last.next, None);
+
+    let boundary = pinned_first(&mut s, None, 2);
+    assert_eq!(boundary.next.as_deref(), Some("p:z"));
+    assert_eq!(
+        pinned_first(&mut s, boundary.next.as_deref(), 1).items,
+        vec![upsert("a", 1)]
+    );
+
+    let mut unpinned = cleared("z", 2, 0);
+    let ConversationSyncChange::Upsert(summary) = &mut unpinned.change else {
+        unreachable!()
+    };
+    summary.settings.as_mut().unwrap().pinned = false;
+    from_server(&mut s, 3, false, vec![cleared("a", 2, 0), unpinned]);
+    drop(s);
+    assert_eq!(
+        pinned_first(&mut d.open(), None, 2).items,
+        vec![cleared("a", 2, 0), cleared("c", 1, 0)]
+    );
 }
 
 #[test]

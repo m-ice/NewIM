@@ -1,4 +1,4 @@
-//! Bounded JSON codec for TLS conversation bootstrap and delta.
+//! Bounded JSON codec for TLS conversation sync and account settings.
 
 use std::fmt;
 
@@ -12,6 +12,7 @@ pub const MAX_PAGE_ITEMS: usize = 100;
 pub const MAX_CURSOR_BYTES: usize = 2048;
 pub const MAX_DRAFT_BYTES: usize = 4096;
 const MAX_REQUEST_BYTES: usize = 4096;
+const MAX_SETTINGS_JSON_BYTES: usize = 32 * 1024;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum PageRequest {
@@ -129,6 +130,71 @@ impl fmt::Debug for Settings {
             .field("clear_through_seq", &self.clear_through_seq)
             .finish()
     }
+}
+
+/// 按已知版本写入指定字段 / Change specified settings at a known version.
+pub struct SettingsPatch<'a> {
+    pub expected_version: u64,
+    pub pinned: Option<bool>,
+    pub muted: Option<bool>,
+    pub draft: Option<&'a str>,
+}
+
+impl SettingsPatch<'_> {
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        if self.expected_version > i64::MAX as u64
+            || (self.pinned.is_none() && self.muted.is_none() && self.draft.is_none())
+            || self
+                .draft
+                .is_some_and(|draft| draft.len() > MAX_DRAFT_BYTES)
+        {
+            return Err(Error::InvalidMessage);
+        }
+        let mut body = serde_json::Map::new();
+        body.insert(
+            "expectedVersion".into(),
+            json!(self.expected_version.to_string()),
+        );
+        if let Some(pinned) = self.pinned {
+            body.insert("pinned".into(), json!(pinned));
+        }
+        if let Some(muted) = self.muted {
+            body.insert("muted".into(), json!(muted));
+        }
+        if let Some(draft) = self.draft {
+            body.insert("draft".into(), json!(draft));
+        }
+        let encoded = serde_json::to_vec(&body).map_err(|_| Error::InvalidJson)?;
+        if encoded.len() > MAX_SETTINGS_JSON_BYTES {
+            return Err(Error::MessageTooLarge);
+        }
+        Ok(encoded)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsReply {
+    pub settings: Settings,
+    pub deleted: bool,
+}
+
+/// 会话标识只占一个路径段 / The conversation ID occupies exactly one path segment.
+pub fn settings_path(conversation_id: &str) -> Result<String, Error> {
+    if !id(conversation_id) {
+        return Err(Error::InvalidMessage);
+    }
+    Ok(format!("/api/v1/conversations/{conversation_id}/settings"))
+}
+
+/// 读取当前设置时也可返回已删除会话 / A settings read can return a deleted conversation.
+pub fn decode_settings_reply(input: &[u8]) -> Result<SettingsReply, Error> {
+    scan::check_with_limits(input, MAX_SETTINGS_JSON_BYTES, crate::MAX_DEPTH)?;
+    let text = std::str::from_utf8(input).map_err(|_| Error::InvalidJson)?;
+    let fields = object(text)?;
+    Ok(SettingsReply {
+        settings: settings_fields(&fields)?,
+        deleted: boolean(&fields, "deleted")?,
+    })
 }
 
 pub fn decode_page(input: &[u8]) -> Result<Page, Error> {
@@ -278,22 +344,81 @@ fn decode_summary(fields: &Object) -> Result<Summary, Error> {
 
 fn decode_settings(raw: &str) -> Result<Settings, Error> {
     let fields = object(raw)?;
-    let draft = string(&fields, "draft")?;
-    if draft.len() > MAX_DRAFT_BYTES || boolean(&fields, "deleted")? {
+    if boolean(&fields, "deleted")? {
+        return Err(Error::InvalidMessage);
+    }
+    settings_fields(&fields)
+}
+
+fn settings_fields(fields: &Object) -> Result<Settings, Error> {
+    let draft = string(fields, "draft")?;
+    if draft.len() > MAX_DRAFT_BYTES {
         return Err(Error::InvalidMessage);
     }
     Ok(Settings {
-        version: sequence(&fields, "settingsVersion")?,
-        pinned: boolean(&fields, "pinned")?,
-        muted: boolean(&fields, "muted")?,
+        version: sequence(fields, "settingsVersion")?,
+        pinned: boolean(fields, "pinned")?,
+        muted: boolean(fields, "muted")?,
         draft,
-        clear_through_seq: sequence(&fields, "clearThroughSeq")?,
+        clear_through_seq: sequence(fields, "clearThroughSeq")?,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_path_preserves_valid_ids_and_rejects_other_paths() {
+        assert_eq!(
+            settings_path("Direct_Room-012").unwrap(),
+            "/api/v1/conversations/Direct_Room-012/settings"
+        );
+        for invalid in ["", "..", "room/other", "room%2fother", "room?other", "室"] {
+            assert_eq!(settings_path(invalid), Err(Error::InvalidMessage));
+        }
+    }
+
+    #[test]
+    fn settings_patch_preserves_empty_draft_and_decimal_version() {
+        let mut patch = SettingsPatch {
+            expected_version: i64::MAX as u64,
+            pinned: Some(false),
+            muted: None,
+            draft: Some(""),
+        };
+        let body: serde_json::Value = serde_json::from_slice(&patch.encode().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({"expectedVersion":"9223372036854775807","pinned":false,"draft":""})
+        );
+        patch.expected_version += 1;
+        assert_eq!(patch.encode(), Err(Error::InvalidMessage));
+        patch.expected_version = 0;
+        patch.pinned = None;
+        patch.draft = None;
+        assert_eq!(patch.encode(), Err(Error::InvalidMessage));
+
+        let maximum = "语".repeat(1365) + "a";
+        patch.draft = Some(&maximum);
+        assert!(patch.encode().is_ok());
+        let too_large = format!("{maximum}a");
+        patch.draft = Some(&too_large);
+        assert_eq!(patch.encode(), Err(Error::InvalidMessage));
+    }
+
+    #[test]
+    fn settings_reply_accepts_deletion_while_directory_upsert_does_not() {
+        let reply = r#"{"settingsVersion":"2","pinned":false,"muted":false,
+          "draft":"","clearThroughSeq":"10","deleted":true}"#;
+        let parsed = decode_settings_reply(reply.as_bytes()).unwrap();
+        assert!(parsed.deleted);
+        assert_eq!(parsed.settings.version, 2);
+        assert_eq!(parsed.settings.clear_through_seq, 10);
+        assert_eq!(decode_settings(reply), Err(Error::InvalidMessage));
+        let malformed = reply.replace("\"settingsVersion\":\"2\"", "\"settingsVersion\":\"02\"");
+        assert!(decode_settings_reply(malformed.as_bytes()).is_err());
+    }
 
     #[test]
     fn continuation_sends_the_exact_opaque_cursor() {

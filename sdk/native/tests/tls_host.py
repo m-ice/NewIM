@@ -12,10 +12,11 @@ import sys
 import tempfile
 
 from build_host import build_host
-from friend_cases import exercise_friend_cache, exercise_friends
+from friend_cases import command as friend_command, exercise_friend_cache, exercise_friends, result as friend_result
 
 ACCOUNT = "sdk_bridge_alice"
 ROOM = "sdk_bridge_group_00"
+SECOND_ROOM = "sdk_bridge_group_empty"
 
 
 def require(ok, label):
@@ -25,6 +26,7 @@ def require(ok, label):
 
 class Pipe:
     def __init__(self, argv):
+        self.requests = 0
         self.process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         encoding="utf-8")
         try:
@@ -44,13 +46,15 @@ class Pipe:
         self.process.stdout.close()
 
     def request(self, line):
+        self.requests += 1
         self.process.stdin.write(line + "\n")
         self.process.stdin.flush()
         return self.line()
 
     def line(self):
         reply = self.process.stdout.readline(1_048_600)
-        require(reply.endswith("\n") and not reply.startswith("FAILED"), "fixture process response missing")
+        require(reply.endswith("\n") and not reply.startswith("FAILED"),
+                f"fixture process response missing after {self.requests} requests")
         return reply.rstrip("\n")
 
     def expect(self, expected):
@@ -72,7 +76,7 @@ def wire(client, text):
 
 
 class Driver:
-    def __init__(self, native, tls, role="phone", account=ACCOUNT):
+    def __init__(self, native, tls, *, role="phone", account=ACCOUNT):
         self.native = native
         self.tls = tls
         self.role = role
@@ -85,8 +89,9 @@ class Driver:
         self.clock += 1
         envelope = json.dumps({"nowMs": self.clock, "random": 19, "event": event},
                               separators=(",", ":"))
-        require(self.native.request("SUBMIT\t" + envelope) == f"SUBMIT\t{status}",
-                f"C submit status for {event['type']}")
+        reply = self.native.request("SUBMIT\t" + envelope)
+        require(reply == f"SUBMIT\t{status}",
+                f"C submit status for {event['type']}: expected {status}, got {reply}")
         effects = []
         while True:
             tag, code, output = self.native.request("NEXT").split("\t", 2)
@@ -96,9 +101,9 @@ class Driver:
             require(code == "0", "C output status")
             effects.append(json.loads(output))
 
-    def http(self, role, path, body):
+    def http(self, role, path, body, *, method="POST"):
         tag, code, output = self.tls.request(
-            f"HTTP\t{role}\tPOST\t{path}\t{body.encode().hex()}"
+            f"HTTP\t{role}\t{method}\t{path}\t{body.encode().hex()}"
         ).split("\t", 2)
         require(tag == "HTTP", "missing independently verified TLS response")
         return int(code), bytes.fromhex(output).decode()
@@ -132,7 +137,7 @@ class Driver:
                 case "http" if effect["path"] == hold_http:
                     observations.append(effect)
                 case "http":
-                    code, body = self.http(self.role, effect["path"], effect["body"])
+                    code, body = self.http(self.role, effect["path"], effect["body"], method=effect["method"])
                     pending.extend(self.step({"type": "http", "operation": operation,
                                               "status": code, "verified": True, "body": body}))
                 case "open_socket":
@@ -185,6 +190,165 @@ class Driver:
 
 def ready(effects, label):
     require(any(effect["type"] == "ready" for effect in effects), label)
+
+
+def settings_result(effects, kind, request, room=ROOM):
+    matches = [effect for effect in effects if effect["type"] == kind]
+    require(len(matches) == 1 and matches[0]["requestId"] == request and
+            matches[0]["conversationId"] == room, "settings result belongs to its request")
+    return matches[0]
+
+
+def committed_settings(driver, room=ROOM):
+    entries = driver.event("list_conversations", limit=16)[0]["items"]
+    return next(entry["settings"] for entry in entries if entry["conversationId"] == room)
+
+
+def exercise_shared_request_lifecycle(driver, settings):
+    listing = friend_command(1, "list", limit=1)
+    friends_http, = driver.step(listing)
+    settings_result(driver.run(driver.step(settings)), "conversation_settings", settings["requestId"])
+    friend_result(driver.run([friends_http]), listing)
+
+    friends_http, = driver.step(listing)
+    settings_http, = driver.step(settings)
+    old_responses = []
+    for effect in (friends_http, settings_http):
+        status, body = driver.http(driver.role, effect["path"], effect["body"], method=effect["method"])
+        require(status == 200, "fixture returned both active reads over TLS")
+        old_responses.append({"type": "http", "operation": effect["operation"],
+                              "status": status, "verified": True, "body": body})
+
+    cancelled = driver.event("network_lost")
+    friend_result(cancelled, listing, code="FRIEND_UNAVAILABLE")
+    failure = settings_result(cancelled, "conversation_settings_failed", settings["requestId"])
+    require(failure["code"] == "SYNC_SETTINGS_UNAVAILABLE", "settings read was interrupted")
+    ready(driver.event("network_available"), "shared session recovered after both reads were interrupted")
+    for response in old_responses:
+        require(not driver.step(response, status=1), "old operation stayed retired after reconnect")
+
+
+def exercise_settings_reconciliation(driver):
+    draft = "鉴权恢复后核对的草稿"
+    patch = {"type": "update_conversation_settings", "requestId": "41", "conversationId": SECOND_ROOM,
+             "expectedVersion": "1", "draft": draft}
+    effect, = driver.step(patch)
+    status, _ = driver.http(driver.role, effect["path"], effect["body"], method=effect["method"])
+    require(status == 200, "settings write committed before response authentication")
+    status, body = driver.http("unauthenticated", effect["path"], "", method="GET")
+    require(status == 401 and json.loads(body)["error"]["code"] == "AUTH_INVALID_TOKEN",
+            "fixture returned the gateway's auth rejection")
+    effects = driver.step({"type": "http", "operation": effect["operation"],
+                           "status": status, "verified": True, "body": body})
+    failed = settings_result(effects, "conversation_settings_failed", "41", SECOND_ROOM)
+    require(failed["code"] == "SYNC_SETTINGS_UNCONFIRMED", "401 did not establish the write outcome")
+    require(any(event["type"] == "credentials_required" for event in effects),
+            "verified 401 requested credentials")
+    ready(driver.run(effects), "same account recovered before reading the committed write")
+    current = driver.event("get_conversation_settings", requestId="42", conversationId=SECOND_ROOM)
+    settings = settings_result(current, "conversation_settings", "42", SECOND_ROOM)["settings"]
+    require(settings["version"] == "2" and settings["draft"] == draft,
+            "authoritative read reconciled the committed draft after reauthentication")
+
+    effect, = driver.step({**patch, "requestId": "43", "expectedVersion": "2"})
+    effects = driver.step({"type": "http", "operation": effect["operation"], "status": 408,
+                           "verified": True, "body": '{"error":{"code":"SYNC_ACCOUNT_STATE_CONFLICT"}}'})
+    failed = settings_result(effects, "conversation_settings_failed", "43", SECOND_ROOM)
+    require(failed["code"] == "SYNC_SETTINGS_UNCONFIRMED", "a timeout did not establish a conflict")
+
+    effect, = driver.step({"type": "get_conversation_settings", "requestId": "44",
+                           "conversationId": SECOND_ROOM})
+    effects = driver.step({"type": "http", "operation": effect["operation"], "status": 401,
+                           "verified": True, "body": ""})
+    failed = settings_result(effects, "conversation_settings_failed", "44", SECOND_ROOM)
+    require(failed["code"] == "AUTH_INVALID_TOKEN", "mobile hosts can omit the read rejection body")
+    ready(driver.run(effects), "authentication recovered after the read rejection")
+
+
+def exercise_settings(primary, host, parent):
+    ready(primary.event("network_available"), "initial settings connection")
+    get = {"type": "get_conversation_settings", "requestId": "1", "conversationId": ROOM}
+    exercise_shared_request_lifecycle(primary, get)
+    first = settings_result(primary.run(primary.step(get)), "conversation_settings", "1")
+    require(first["settings"]["version"] == "0" and first["settings"]["draft"] == "",
+            "initial server settings")
+    patch = {"type": "update_conversation_settings", "requestId": "2", "conversationId": ROOM,
+             "expectedVersion": "0", "pinned": True, "draft": "跨端草稿"}
+    effects = primary.run(primary.step(patch))
+    saved = settings_result(effects, "conversation_settings", "2")
+    require(saved["settings"]["version"] == "1" and saved["settings"]["draft"] == "跨端草稿" and
+            saved["settings"]["pinned"], "versioned settings write through the SDK")
+    ready(effects, "SDK refreshed the committed directory after saving")
+    require(committed_settings(primary)["draft"] == "跨端草稿", "primary SQLite draft")
+    primary.event("network_lost")
+
+    other_dir = parent / "second-device"
+    other_dir.mkdir(mode=0o700)
+    with Pipe([str(host), "--relay", os.fspath(other_dir), ACCOUNT]) as native:
+        other = Driver(native, primary.tls, role="next")
+        ready(other.event("network_available"), "second device restored its own directory")
+        require(committed_settings(other)["version"] == "1" and
+                committed_settings(other)["draft"] == "跨端草稿", "second device saw the first SDK write")
+        failed = settings_result(other.run(other.step({**patch, "draft": "stale"})),
+                                 "conversation_settings_failed", "2")
+        require(failed["code"] == "SYNC_ACCOUNT_STATE_CONFLICT", "stale draft did not overwrite")
+        send = other.step({**patch, "requestId": "3", "expectedVersion": "1", "draft": ""})
+        require(len(send) == 1 and send[0]["method"] == "PATCH", "expected SDK settings PATCH")
+        send = send[0]
+        status, body = other.http(other.role, send["path"], send["body"], method=send["method"])
+        require(status == 200, "authoritative settings write before the response is lost")
+        failure = other.event("transport_failed", operation=send["operation"], reason="temporary")
+        unknown = settings_result(failure, "conversation_settings_failed", "3")
+        require(unknown["code"] == "SYNC_SETTINGS_UNCONFIRMED", "write is ambiguous after a lost reply")
+        require(not other.step({"type": "http", "operation": send["operation"], "status": status,
+                                "verified": True, "body": body}, status=1), "retired reply ignored")
+        current = settings_result(other.run(other.step(get)), "conversation_settings", "1")
+        require(current["settings"]["version"] == "2" and current["settings"]["draft"] == "",
+                "versioned GET confirmed the cleared draft")
+        other.event("network_lost")
+        require(other.native.request("REOPEN") == "READY", "second device reopened its SQLite store")
+        other.clock += 1
+        ready(other.event("network_available"), "second device refreshed after reopen")
+        require(committed_settings(other)["draft"] == "", "reopened SQLite view reached the clear revision")
+        other.event("network_lost")
+        native.finish()
+    ready(primary.event("network_available"), "first device refreshed after reconnect")
+    require(committed_settings(primary)["version"] == "2" and
+            committed_settings(primary)["draft"] == "", "clear propagated to the first device")
+    patch = {"expectedVersion": "2", "draft": "后台期间同步的草稿", "pinned": False, "muted": True}
+    status, _ = primary.http("next", f"/api/v1/conversations/{ROOM}/settings",
+                             json.dumps(patch), method="PATCH")
+    require(status == 200, "second device updated settings while the first SDK stayed connected")
+    require(committed_settings(primary)["version"] == "2", "directory remains at its saved revision")
+    ready(primary.event("refresh_directory"), "foreground refresh on the first device")
+    refreshed = committed_settings(primary)
+    require(refreshed["version"] == "3" and refreshed["draft"] == patch["draft"] and
+            not refreshed["pinned"] and refreshed["muted"],
+            "refresh committed the other device's latest settings")
+
+    legacy = primary.event("list_conversations", limit=1)[0]
+    require(legacy["items"][0]["conversationId"] == ROOM and legacy["next"] == ROOM,
+            "default listing kept its first page and ID cursor")
+    status, _ = primary.http("next", f"/api/v1/conversations/{SECOND_ROOM}/settings",
+                             '{"expectedVersion":"0","pinned":true}', method="PATCH")
+    require(status == 200, "second device pinned a conversation from a later page")
+    ready(primary.event("refresh_directory"), "refreshed directory after remote pin")
+    first = primary.event("list_conversations", limit=1, pinnedFirst=True)[0]
+    require(first["items"][0]["conversationId"] == SECOND_ROOM and
+            first["items"][0]["settings"]["pinned"] and first["next"],
+            "the pinned conversation moved to the first page")
+    second = primary.event("list_conversations", limit=1, pinnedFirst=True, after=first["next"])[0]
+    require(second["items"][0]["conversationId"] == ROOM and second["next"] is None,
+            "the cursor crossed from the pinned group into the regular group")
+    require(primary.event("list_conversations", limit=1, pinnedFirst=False)[0] == legacy,
+            "explicit default listing kept its first page and ID cursor")
+    for after, order in ((first["next"], False), (legacy["next"], True), ("p:", True)):
+        require(not primary.step({"type": "list_conversations", "limit": 1,
+                                  "pinnedFirst": order, "after": after}, status=1),
+                "a malformed or mismatched cursor was accepted")
+    exercise_settings_reconciliation(primary)
+    primary.event("network_lost")
+    print("native settings converged across two TLS devices and SQLite reopen", flush=True)
 
 
 def exercise(driver):
@@ -350,7 +514,7 @@ def main():
                 partition = parent / f"friend-{role}"
                 partition.mkdir(mode=0o700, exist_ok=True)
                 with Pipe([str(host), "--relay", os.fspath(partition), account]) as native:
-                    driver = Driver(native, tls, role, account)
+                    driver = Driver(native, tls, role=role, account=account)
                     ready(driver.event("network_available"), "friend SDK session reached ready")
                     yield driver
                     driver.event("logout")
@@ -360,6 +524,7 @@ def main():
             exercise_friend_cache(connect_friend)
             with Pipe([str(host), "--relay", os.fspath(root), ACCOUNT]) as native:
                 driver = Driver(native, tls)
+                exercise_settings(driver, host, parent)
                 exercise(driver)
                 exercise_authentication_recovery(driver, root)
                 exercise_logout_during_history(driver, root)

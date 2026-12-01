@@ -35,7 +35,9 @@
 | `transport_failed` | `operation` 和 `reason`，后者使用 `temporary`、`unauthorized`、`revoked`、`expired`、`device_limit`、`conversation_forbidden` 或 `protocol`。 |
 | `queue_send` | `body` 为当前协议的发送帧文本。先提交待发意图，再返回网络动作。 |
 | `resume_send`、`dismiss_send` | `clientId` 表示已持久化意图。继续鉴权恢复或移除终态项使用 SDK 出站队列规则。 |
-| `list_conversations`、`list_messages`、`list_pending` | `limit` 是页大小，`after` 是上一页返回的可选位点。`list_messages` 还需要 `conversationId`。 |
+| `list_conversations`、`list_messages`、`list_pending` | `limit` 是页大小，`after` 是上一页返回的可选位点。`list_conversations` 可设 `pinnedFirst: true`。`list_messages` 还需要 `conversationId`。 |
+| `get_conversation_settings` | `requestId` 和 `conversationId`。读取服务端当前账号自己的会话设置。 |
+| `update_conversation_settings` | 同样包含 `requestId` 和 `conversationId`，另有十进制字符串 `expectedVersion`。至少给出一个 `pinned`、`muted` 或 `draft`。`draft` 为空字符串表示清空，最长 4096 UTF-8 字节。 |
 | `friend_request` | `requestId` 关联本次调用。`request` 携带好友操作与其参数。 |
 | `sync_friends` | `requestId`、可选 `limit`（1 至 10）、可选 `refresh`。读取并提交一页好友同步。设 `refresh: true` 重新读取快照，后续续页省略该字段。 |
 | `list_cached_friends` | `requestId`、`collection`（`friends`、`incoming` 或 `outgoing`）、`limit`（1 至 10）。续页从上一页 `next` 取 `afterId`，读取申请时还取 `afterRequestId`。 |
@@ -48,6 +50,11 @@ SDK 立即停止本地读取和发送，待 SQLite 提交新的鉴权世代后�
 如果 SQLite 暂时不可用，宿主继续提交 `tick` 和网络状态。此时仍可提交 `logout`，
 待 SQLite 恢复后完成注销。
 
+设置请求使用调用方提供的非零规范十进制 `requestId`。同一实例一次只执行一个设置请求，
+会话须已就绪。宿主用现有的当前会话授权执行对应的同源 `GET` 或 `PATCH`。`GET` 动作
+的正文为空字符串，宿主省略请求体。只允许向
+`/api/v1/conversations/{conversationId}/settings` 使用这两种新增动作。
+
 ## 输出事件
 
 `credentials_required`、`http`、`open_socket` 和 `subscribe` 发起宿主动作。
@@ -58,12 +65,25 @@ HTTP 动作给出请求方法、相对路径和原始正文字符串。WS 动作
 `ready` 表示当前会话的目录及订阅恢复条件已满足。`directory_changed` 与
 `messages_changed` 对应已提交的本地结果。用相应的列表入口取得 SQLite 视图。
 `conversations`、`messages` 与 `pending` 包含 `items` 和可选的 `next`。
+会话列表默认按会话标识分页。使用 `pinnedFirst: true` 时，先分页读取置顶会话，
+再读取普通会话，两组内均按会话标识排列。后续请求须使用同一排序方式并原样传入
+`next`。收到 `directory_changed` 后，从首屏开始重新读取。
 序号、游标中的持久版本，以及未读计数使用十进制字符串。消息和待发项的 `payload` 保留原始
 文本，正文不可用时返回 null。
 
 `send_queued` 表示本地意图已持久化，`send_ack` 表示权威回执已和本地意图一并提交。
 `send_wait` 提供下一尝试时间，`send_failed` 提供固定失败码。宿主使用 `tick` 驱动到期工作。
 关闭或重启能保留已持久化的待发项。重新打开会读取 SQLite 已提交的操作编号与消息位点。
+
+`conversation_settings` 与 `conversation_settings_failed` 原样回传 `requestId`
+及 `conversationId`。成功事件的 `settings` 含 `version`、`pinned`、`muted`、
+`draft`、`clearThroughSeq` 和 `deleted`。写入成功后 SDK 发起目录刷新，调用方从后续已提交
+的目录读取设置。失败事件包含 `code`。版本不匹配返回 `SYNC_ACCOUNT_STATE_CONFLICT`，
+更新结果无法确认时返回 `SYNC_SETTINGS_UNCONFIRMED`。遇到二者时先读取当前服务端设置，
+再根据版本和本地修改决定下一次写入。
+写设置收到已验证的 401 时恢复鉴权并返回 `SYNC_SETTINGS_UNCONFIRMED`，因为
+服务端可能已提交更新。读取设置收到已验证的 401 时返回 `AUTH_INVALID_TOKEN`，
+宿主可将完成事件的 `body` 设为空字符串。
 
 ## 好友请求
 

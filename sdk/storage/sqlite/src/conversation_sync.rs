@@ -211,6 +211,42 @@ pub(crate) fn snapshot(
                 }
             }
         }
+        ConversationSyncQuery::PublishedPinnedFirst { after, limit } => {
+            if let Some(round) = state.published_round {
+                let after = after.as_ref();
+                let start = after.map_or("", |cursor| cursor.conversation_id.as_str());
+                let fetch = *limit + 1;
+                if after.is_none_or(|cursor| cursor.pinned) {
+                    items = published_group(tx, round, start, true, fetch)?;
+                }
+                if items.len() < fetch {
+                    let start = if after.is_some_and(|cursor| !cursor.pinned) {
+                        start
+                    } else {
+                        ""
+                    };
+                    items.extend(published_group(
+                        tx,
+                        round,
+                        start,
+                        false,
+                        fetch - items.len(),
+                    )?);
+                }
+                if items.len() > *limit {
+                    items.pop();
+                    next = items.last().map(|item| {
+                        let pinned = matches!(&item.change, ConversationSyncChange::Upsert(summary)
+                            if summary.settings.as_ref().is_some_and(|settings| settings.pinned));
+                        PinnedFirstCursor {
+                            pinned,
+                            conversation_id: item.conversation_id.clone(),
+                        }
+                        .encode()
+                    });
+                }
+            }
+        }
     }
     Ok(ConversationSyncSnapshot {
         revision,
@@ -220,6 +256,28 @@ pub(crate) fn snapshot(
         history_floors,
         next,
     })
+}
+
+fn published_group(
+    tx: &Transaction<'_>,
+    round: u64,
+    after: &str,
+    pinned: bool,
+    limit: usize,
+) -> Result<Vec<ConversationSyncItem>, StoreError> {
+    let mut statement = tx
+        .prepare(&format!(
+            "SELECT {ITEM_COLUMNS} FROM conversation_sync_items
+             WHERE round=?1 AND conversation_id>?2 AND latest_seq IS NOT NULL
+               AND (pinned IS 1)=?3
+             ORDER BY conversation_id LIMIT ?4"
+        ))
+        .map_err(db)?;
+    statement
+        .query_map(params![round as i64, after, pinned, limit as i64], item)
+        .map_err(db)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(row_read_error)
 }
 
 fn write_page(
