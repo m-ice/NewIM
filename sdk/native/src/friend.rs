@@ -15,6 +15,7 @@ fn known_failure(status: u16, code: &str) -> bool {
     matches!(
         (status, code),
         (400, "FRIEND_INVALID_INPUT")
+            | (401, "AUTH_INVALID_TOKEN")
             | (404, "FRIEND_NOT_FOUND" | "HTTP_NOT_FOUND")
             | (405, "HTTP_METHOD_NOT_ALLOWED")
             | (
@@ -83,18 +84,21 @@ impl Client {
         status: u16,
         body: &str,
     ) -> Result<()> {
-        if status == 401 {
-            self.fail_friend(pending, "AUTH_INVALID_TOKEN")?;
-            return self.network_response(ticket, status);
-        }
-        if (400..500).contains(&status)
-            && let Ok(code) = decode_error_code(body.as_bytes())
-            && known_failure(status, &code)
-        {
-            return self.fail_friend(pending, &code);
-        }
         if status != 200 {
-            return self.fail_friend(pending, pending.interruption_code());
+            let code = (400..500)
+                .contains(&status)
+                .then(|| decode_error_code(body.as_bytes()).ok())
+                .flatten()
+                .filter(|code| known_failure(status, code));
+            self.fail_friend(
+                pending,
+                code.as_deref()
+                    .unwrap_or_else(|| pending.interruption_code()),
+            )?;
+            if status == 401 {
+                return self.network_response(ticket, status);
+            }
+            return Ok(());
         }
         let Ok(result) = pending
             .request

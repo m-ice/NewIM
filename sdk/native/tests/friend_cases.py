@@ -1,5 +1,7 @@
 """Friend operations exercised through the C ABI and the owned TLS gateway."""
 
+import json
+
 ALICE = "sdk_bridge_alice"
 BOB = "sdk_bridge_bob"
 OBSERVER = "sdk_bridge_observer"
@@ -124,5 +126,19 @@ def exercise_friends(connect):
         page = call(driver, 1, "list")["page"]
         require(len(page["items"]) == 1 and page["items"][0]["profile"]["userId"] == ALICE and
                 page["items"][0]["remark"] == "", "peer retains its own relationship without the owner's remark")
+        for sequence, remote, expected in (
+            (2, "PROXY_AUTH_UNKNOWN", "FRIEND_WRITE_UNCONFIRMED"),
+            (3, "AUTH_INVALID_TOKEN", "AUTH_INVALID_TOKEN"),
+        ):
+            request = command(sequence, "remark", peerId=ALICE, remark="重鉴权")
+            effect, = driver.step(request)
+            reply = {"type": "http", "operation": effect["operation"], "status": 401,
+                     "verified": True, "body": json.dumps({"version": 1, "error": {"code": remote}})}
+            effects = driver.step(reply)
+            result(effects, request, code=expected)
+            require(any(item["type"] == "credentials_required" and item["cause"] == "rejected"
+                        for item in effects), "a verified 401 still triggers authentication recovery")
+            observed = driver.run(effects)
+            require(any(item["type"] == "ready" for item in observed), "friend session re-authenticated")
 
     print("native friend operations passed across accounts and TLS devices", flush=True)
