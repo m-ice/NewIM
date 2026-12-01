@@ -11,6 +11,22 @@ pub(crate) struct PendingFriend {
     request: friend::Request,
 }
 
+fn known_failure(status: u16, code: &str) -> bool {
+    matches!(
+        (status, code),
+        (400, "FRIEND_INVALID_INPUT")
+            | (404, "FRIEND_NOT_FOUND" | "HTTP_NOT_FOUND")
+            | (405, "HTTP_METHOD_NOT_ALLOWED")
+            | (
+                409,
+                "FRIEND_APPLICATION_PENDING" | "FRIEND_APPLICATION_CONFLICT"
+            )
+            | (413, "HTTP_BODY_TOO_LARGE")
+            | (415, "HTTP_UNSUPPORTED_MEDIA_TYPE")
+            | (429, "FRIEND_RATE_LIMITED")
+    )
+}
+
 impl PendingFriend {
     pub(crate) fn interruption_code(&self) -> &'static str {
         if self.request.writes() {
@@ -71,9 +87,10 @@ impl Client {
             self.fail_friend(pending, "AUTH_INVALID_TOKEN")?;
             return self.network_response(ticket, status);
         }
-        if (400..500).contains(&status) {
-            let code = decode_error_code(body.as_bytes())
-                .unwrap_or_else(|_| pending.interruption_code().to_owned());
+        if (400..500).contains(&status)
+            && let Ok(code) = decode_error_code(body.as_bytes())
+            && known_failure(status, &code)
+        {
             return self.fail_friend(pending, &code);
         }
         if status != 200 {

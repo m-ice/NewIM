@@ -232,18 +232,20 @@ impl Request {
             } => {
                 let page: Page<Application> = read(&fields, "page")?;
                 page.validate(limit(*size)?)?;
+                let mut previous = (
+                    after_applicant_id.as_deref().unwrap_or(""),
+                    after_request_id.as_deref().unwrap_or(""),
+                );
                 for item in &page.items {
+                    let key = (item.applicant_id.as_str(), item.request_id.as_str());
                     let owner = match direction {
                         Direction::Incoming => &item.recipient_id,
                         Direction::Outgoing => &item.applicant_id,
                     };
-                    if owner != account
-                        || !item.valid()
-                        || (after_applicant_id.as_ref() == Some(&item.applicant_id)
-                            && after_request_id.as_ref() == Some(&item.request_id))
-                    {
+                    if owner != account || !item.valid() || key <= previous {
                         return Err(Error::InvalidMessage);
                     }
+                    previous = key;
                 }
                 Ok(json!({"page": page}))
             }
@@ -254,10 +256,13 @@ impl Request {
             } => {
                 let page: Page<Edge> = read(&fields, "page")?;
                 page.validate(limit(*size)?)?;
-                if page.items.iter().any(|item| {
-                    !item.valid(account) || after_peer_id.as_ref() == Some(&item.profile.user_id)
-                }) {
-                    return Err(Error::InvalidMessage);
+                let mut previous = after_peer_id.as_deref().unwrap_or("");
+                for item in &page.items {
+                    let key = item.profile.user_id.as_str();
+                    if !item.valid(account) || key <= previous {
+                        return Err(Error::InvalidMessage);
+                    }
+                    previous = key;
                 }
                 Ok(json!({"page": page}))
             }
@@ -500,6 +505,48 @@ mod tests {
             changes.decode_result("alice", first).unwrap()["page"]["items"][0]["revision"],
             "6"
         );
+    }
+
+    #[test]
+    fn friend_lists_reject_rows_at_or_before_the_current_cursor() {
+        let list = request(json!({"operation":"list", "afterPeerId":"bob"}));
+        let edge =
+            |id| json!({"profile":{"userId":id,"nickname":"","faceUrl":"","ex":""},"remark":""});
+        for items in [
+            vec![edge("amy")],
+            vec![edge("carol"), edge("carol")],
+            vec![edge("dan"), edge("carol")],
+        ] {
+            let body = serde_json::to_vec(&json!({"version":1,
+                "page":{"items":items,"latestRevision":"3","hasMore":false}}))
+            .unwrap();
+            assert_eq!(
+                list.decode_result("alice", &body),
+                Err(Error::InvalidMessage)
+            );
+        }
+
+        let apps = request(
+            json!({"operation":"list_applications","direction":"incoming",
+                                  "afterApplicantId":"bob","afterRequestId":"two"}),
+        );
+        let app = |id| {
+            json!({"requestId":id,"applicantId":"bob","recipientId":"alice",
+                              "message":"","state":"pending"})
+        };
+        for items in [
+            vec![app("one")],
+            vec![app("yes"), app("yes")],
+            vec![app("yes"), app("why")],
+        ] {
+            let body = serde_json::to_vec(&json!({"version":1,
+                "page":{"items":items,"latestRevision":"3","hasMore":false}}))
+            .unwrap();
+            assert_eq!(
+                apps.decode_result("alice", &body),
+                Err(Error::InvalidMessage)
+            );
+        }
     }
 
     #[test]

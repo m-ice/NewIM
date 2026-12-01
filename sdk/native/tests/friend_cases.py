@@ -65,6 +65,12 @@ def exercise_friends(connect):
         replay = result(driver.run(driver.step(apply)), apply)["application"]
         require(replay["state"] == "pending" and replay["requestId"] == "first-application",
                 "retry keeps the original application ID")
+        retry_effect, = driver.step(apply)
+        unknown = {"type": "http", "operation": retry_effect["operation"], "status": 408,
+                   "verified": True, "body": '{"version":1,"error":{"code":"REQUEST_TIMEOUT"}}'}
+        result(driver.step(unknown), apply, code="FRIEND_WRITE_UNCONFIRMED")
+        call(driver, 2, "apply", requestId="competing-application", peerId=BOB,
+             code="FRIEND_APPLICATION_PENDING")
 
     with connect("observer", OBSERVER) as driver:
         call(driver, 1, "respond", applicantId=ALICE, requestId="first-application",
