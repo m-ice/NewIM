@@ -33,8 +33,12 @@ def contract():
     run(HERE, "test", "--no-pub", "test/channel_test.dart")
 
 
+def resolve_app_dependencies():
+    run(APP, "pub", "get", "--enforce-lockfile")
+
+
 def store():
-    run(APP, "pub", "get")
+    resolve_app_dependencies()
     run(APP, "analyze", "--no-pub", "lib", "test", "integration_test")
     run(APP, "test", "--no-pub", "test/conversation_store_test.dart", "test/reference_lifecycle_test.dart",
         "test/friend_store_test.dart")
@@ -51,7 +55,7 @@ def devices():
 
 
 def lifecycle():
-    run(APP, "pub", "get")
+    resolve_app_dependencies()
     run(APP, "test", "--no-pub", "test/reference_lifecycle_test.dart")
     run_devices("android", "ios", options=("--lifecycle",))
 

@@ -17,10 +17,13 @@ Android APK 支持 ARM64 与 x86-64。按架构生成 APK 时使用
 ```sh
 python3 -B sdk/flutter/prepare_native.py --android-sdk sdk/android --ios-sdk sdk/ios
 cd apps/reference-flutter
-flutter pub get
-flutter build apk --debug
-flutter build ios --debug --simulator
+flutter pub get --enforce-lockfile
+flutter build apk --debug --no-pub
+flutter build ios --debug --simulator --no-pub
 ```
+
+参考应用验收使用已提交的 `pubspec.lock`。如本机设置了其他软件包镜像，请在运行验收的终端中使用
+`export PUB_HOSTED_URL=https://pub.dev`，与锁文件中的来源一致。
 
 应用外壳来自 Flutter 3.50.1 模板，UI 使用同一工具链的 [material_ui 1.1.0](https://pub.dev/packages/material_ui/versions/1.1.0)。[模板许可证](LICENSE.flutter)和 UI 依赖许可证均为 BSD 3-Clause，编译后的应用由 Flutter 生成依赖许可证清单。
 
