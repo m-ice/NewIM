@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown --no-self-update
-          cargo fetch --locked --manifest-path sdk/web/wasm/Cargo.toml --target wasm32-unknown-unknown
+          cargo fetch --locked --manifest-path sdk/web/wasm/Cargo.toml
           python3 -B sdk/storage/sqlite/engine.py prepare
           python3 -B sdk/web/build.py --package target/desktop-safari-web
           python3 -B - <<'PYTHON'
