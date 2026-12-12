@@ -33,6 +33,17 @@ jobs:
           with safari_session(Path('/usr/bin/safaridriver')):
               print('Safari WebDriver opened an empty session')
           PYTHON
+      - name: Select the WebAssembly C toolchain
+        shell: bash
+        run: |
+          llvm_bin="$(brew --prefix llvm@20)/bin"
+          test -x "$llvm_bin/clang"
+          test -x "$llvm_bin/llvm-ar"
+          "$llvm_bin/clang" --version
+          targets=$("$llvm_bin/clang" --print-targets)
+          grep -E '^[[:space:]]+wasm32[[:space:]]+-' <<< "$targets"
+          "$llvm_bin/llvm-ar" --version
+          printf '%s\n' "CC_wasm32_unknown_unknown=$llvm_bin/clang" "AR_wasm32_unknown_unknown=$llvm_bin/llvm-ar" >> "$GITHUB_ENV"
       - name: Build the Web SDK and verify Safari storage
         shell: bash
         run: |
