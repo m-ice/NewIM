@@ -285,8 +285,8 @@ def exercise_settings(primary, host, parent):
     require(committed_settings(primary)["draft"] == "跨端草稿", "primary SQLite draft")
     primary.event("network_lost")
 
+    # Let the SDK create this account directory with private permissions.
     other_dir = parent / "second-device"
-    other_dir.mkdir(mode=0o700)
     with Pipe([str(host), "--relay", os.fspath(other_dir), ACCOUNT]) as native:
         other = Driver(native, primary.tls, role="next")
         ready(other.event("network_available"), "second device restored its own directory")
