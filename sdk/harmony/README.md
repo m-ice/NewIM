@@ -121,5 +121,9 @@ NEWIM_HARMONY_SIGNED_HAP=/path/to/signed-reference.hap python3 -B sdk/harmony/ch
 [HDC 指南](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/hdc/)
 [模拟器与真机调试](https://developer.huawei.com/consumer/en/doc/app/agc-help-debug-overview-0000001955332054/)
 
+`contract` 在宿主机运行参考应用的网关流程。保存设置会刷新会话目录，参考应用等新连接就绪后
+再同步好友。测试延后好友响应，检查首轮同步、跨端修改、离线补拉、重开及账号隔离。
+宿主机使用 Node 的 HTTPS 和文件接口，系统网络与应用沙箱仍需通过 `gateway` 在鸿蒙上验证。
+
 `python3 -B sdk/harmony/device_fixture.py` 单独验证真实网关、测试账号和转发，
 可在宿主机运行。设备启动、读写应用数据和系统 Push Kit 通知仍需要对应设备验收。

@@ -473,11 +473,29 @@ async function checkSettingsTransport() {
   console.log('ArkTS settings transport host check passed method scope, CA, response bound and cancellation');
 }
 
-async function checkFriends(Session) {
-  const harmony = path.resolve(path.dirname(source), '../../../..');
-  const reference = path.join(harmony, 'example', 'entry', 'src', 'main', 'ets', 'ReferenceFriends.ets');
+function loadReferenceGateway(harmony) {
+  const reference = path.join(harmony, 'example', 'entry', 'src', 'main', 'ets');
+  const friends = {};
+  compileFunction(transpile(path.join(reference, 'ReferenceFriends.ets')), ['exports'])(friends);
+  const fileIo = {
+    OpenMode: { CREATE: fs.constants.O_CREAT, TRUNC: fs.constants.O_TRUNC, WRITE_ONLY: fs.constants.O_WRONLY },
+    openSync: (name, flags) => ({ fd: fs.openSync(name, flags, 0o600) }),
+    writeSync: fs.writeSync,
+    closeSync: file => fs.closeSync(file.fd),
+    renameSync: fs.renameSync,
+  };
   const exported = {};
-  compileFunction(transpile(reference), ['exports'])(exported);
+  compileFunction(transpile(path.join(reference, 'ReferenceGateway.ets')), ['require', 'exports'])(name => {
+    if (name === './ReferenceFriends') return friends;
+    if (name === '@kit.CoreFileKit') return { fileIo };
+    assert.fail('unexpected gateway import: ' + name);
+  }, exported);
+  return exported.ReferenceGateway;
+}
+
+async function checkReferenceGateway(Session) {
+  const harmony = path.resolve(path.dirname(source), '../../../..');
+  const ReferenceGateway = loadReferenceGateway(harmony);
   const server = spawn('python3', ['-B', path.join(harmony, 'device_fixture.py'), '--stdio'],
     { stdio: ['pipe', 'pipe', 'inherit'] });
   const exited = once(server, 'exit');
@@ -490,12 +508,37 @@ async function checkFriends(Session) {
     ]);
     clearTimeout(startup);
     const settings = JSON.parse(line);
-    const phases = new Set();
-    let failure;
-    const scenario = new exported.ReferenceFriends(phase => phases.add(phase));
-    const run = async (mode, credential, phase) => {
+    const peerStep = async phase => {
+      const reply = once(lines, 'line', { signal: AbortSignal.timeout(15000) });
+      server.stdin.write(phase + '\n');
+      assert.equal((await reply)[0], phase);
+    };
+    let scenario;
+    let switched;
+    const run = async (mode, credential) => {
+      if (mode !== 'second') {
+        const next = { ...settings.secondary, conversationId: settings.otherRoom };
+        scenario = new ReferenceGateway(store, settings.room, { run: 'a'.repeat(32), mode, next },
+          account => { switched = account; });
+      }
       const transport = new Transport(settings);
       const observed = collect();
+      // Keep any early friend response pending until the post-write connection is ready.
+      let release;
+      const refreshed = new Promise(resolve => { release = resolve; });
+      const request = transport.request.bind(transport);
+      transport.request = (...args) => {
+        const call = request(...args);
+        if (mode !== 'live' || !args[1].startsWith('/api/v1/friends/')) return call;
+        return { ...call, response: call.response.then(reply => refreshed.then(() => reply)) };
+      };
+      let failure;
+      const waitFor = (...phases) => until(() => {
+        if (failure) throw failure;
+        const report = JSON.parse(fs.readFileSync(path.join(store, 'newim-gateway-result.json'), 'utf8'));
+        assert.ok(!report.phases.includes('failed'), 'gateway failed at ' + report.phases.join(', '));
+        return phases.every(phase => report.phases.includes(phase));
+      }, 'missing gateway phases: ' + phases.join(', '));
       let network;
       let providerCalls = 0;
       const session = new Session(credential.account, new Core(credential.account), transport,
@@ -505,8 +548,11 @@ async function checkFriends(Session) {
         }, event => {
           try {
             observed.store(event);
-            if (event.type === 'ready') scenario.ready(mode, session);
-            else scenario.handle(event, session);
+            scenario.handle(event, session);
+            if (event.type === 'ready' && observed.count('conversation_settings') === 2) release();
+            if (event.type === 'friend_failed') {
+              throw new Error('friend request failed: ' + JSON.parse(event.json).requestId);
+            }
           } catch (error) {
             failure = error;
           }
@@ -518,11 +564,20 @@ async function checkFriends(Session) {
           network('network_available');
           return () => {};
         });
-        await until(() => {
-          if (failure) throw failure;
-          return phases.has(phase);
-        }, 'real friend gateway is missing phase ' + phase);
-        if (mode === 'second') {
+        session.selectConversation(mode === 'second' ? settings.otherRoom : settings.room);
+        if (mode === 'live') {
+          await waitFor('settings_written', 'ack', 'friends_written');
+          await peerStep('live');
+          await waitFor('received');
+          network('network_lost');
+          await peerStep('offline');
+          network('network_available');
+          await waitFor('recovered');
+        } else if (mode === 'reopen') {
+          await waitFor('settings_reopened', 'reopened', 'friends_reopened');
+          assert.equal(switched?.account, settings.secondary.account);
+        } else {
+          await waitFor('friends_isolated', 'isolated');
           const application = JSON.stringify({ operation: 'apply', requestId: 'harmony_outgoing',
             peerId: settings.peer.account, message: '好友申请' });
           session.friendRequest('created', application);
@@ -539,27 +594,21 @@ async function checkFriends(Session) {
           assert.equal(providerCalls, 1, 'offline expiry unexpectedly requested another credential');
           assert.throws(() => session.listCachedFriends('expired', 'friends', 1), { code: 'NEWIM_NATIVE_BUSY' });
         }
+        if (failure) throw failure;
       } finally {
+        release();
         session.close();
       }
     };
-    const request = async (credential, route, body) => {
-      const reply = await new Transport(settings).request('POST', '/api/v1/friends/' + route,
-        credential.bearer, JSON.stringify(body), 65536).response;
-      assert.equal(reply.status, 200);
-      return JSON.parse(reply.body);
-    };
-    await run('live', settings.primary, 'friends_written');
-    const primary = await request(settings.secondDevice, 'list', {});
-    assert.deepEqual(primary.page.items.map(item => item.remark), ['鸿蒙好友备注']);
-    const peer = await request(settings.peer, 'list', {});
-    assert.deepEqual(peer.page.items.map(item => item.remark), ['']);
-    await request(settings.secondDevice, 'remark', { peerId: settings.peer.account, remark: '另一设备的好友备注' });
-    await run('reopen', settings.primary, 'friends_reopened');
-    await run('second', settings.secondary, 'friends_isolated');
-    assert.deepEqual((await request(settings.primary, 'list', {})).page.items, []);
+    await run('live', settings.primary);
+    await run('reopen', settings.primary);
+    await run('second', switched);
+    const reply = await new Transport(settings).request('POST', '/api/v1/friends/list',
+      settings.primary.bearer, '{}', 65536).response;
+    assert.equal(reply.status, 200);
+    assert.deepEqual(JSON.parse(reply.body).page.items, []);
     await checkOfflinePushRejection(Session, settings);
-    console.log('ArkTS friends passed real TLS and PostgreSQL, cache reopen, changes, removal and account isolation');
+    console.log('ArkTS gateway passed TLS and PostgreSQL, settings, friends, offline recovery, reopen and account isolation');
   } finally {
     clearTimeout(startup);
     server.stdin.end();
@@ -1188,7 +1237,7 @@ async function main() {
     await exited;
     clearTimeout(stop);
   }
-  await checkFriends(NewIMSession);
+  await checkReferenceGateway(NewIMSession);
 }
 
 main().catch(error => {
