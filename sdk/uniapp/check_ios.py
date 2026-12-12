@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import plistlib
 import ssl
+import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -85,6 +87,19 @@ def simctl(*args, **options):
     return run("xcrun", "simctl", *args, **options)
 
 
+def delete_simulator(device):
+    try:
+        simctl("shutdown", device, check=False, capture_output=True, timeout=40)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"Simulator shutdown failed: {error}", file=sys.stderr, flush=True)
+        if isinstance(error, subprocess.TimeoutExpired):
+            for output in (error.stdout, error.stderr):
+                if output:
+                    print(output.decode(errors="replace").rstrip(), file=sys.stderr, flush=True)
+    finally:
+        simctl("delete", device, timeout=60)
+
+
 @contextmanager
 def simulator():
     runtime = os.environ.get("NEWIM_IOS_RUNTIME")
@@ -96,15 +111,20 @@ def simulator():
             raise RuntimeError("Set NEWIM_IOS_RUNTIME or boot an iOS simulator to select its runtime")
     model = os.environ.get("NEWIM_IOS_DEVICE_TYPE", "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro")
     name = "NewIM uni-app " + uuid.uuid4().hex[:8]
-    device = simctl("create", name, model, runtime, capture_output=True, text=True).stdout.strip()
-    uuid.UUID(device)
+    created = simctl("create", name, model, runtime, capture_output=True, text=True).stdout.strip()
+    device = str(uuid.UUID(created)).upper()
     try:
         simctl("boot", device)
         simctl("bootstatus", device, "-b", timeout=120)
         yield device
-    finally:
-        simctl("shutdown", device, check=False, capture_output=True, timeout=40)
-        simctl("delete", device, timeout=40)
+    except BaseException as error:
+        try:
+            delete_simulator(device)
+        except (OSError, subprocess.SubprocessError) as cleanup_error:
+            error.add_note(f"Simulator cleanup failed for {device}: {cleanup_error}")
+        raise
+    else:
+        delete_simulator(device)
 
 
 def order():
