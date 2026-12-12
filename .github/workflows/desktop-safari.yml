@@ -1,0 +1,54 @@
+name: Safari Web SDK storage
+
+on:
+  push:
+    branches: ['codex/nim-desktop-sdk-release']
+
+permissions:
+  contents: read
+
+jobs:
+  storage:
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: '1.98.1-aarch64-apple-darwin'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify Safari WebDriver can open an empty session
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = macOS
+          test "$RUNNER_ARCH" = ARM64
+          sw_vers
+          /usr/bin/safaridriver --version
+          sudo /usr/bin/safaridriver --enable
+          PYTHONPATH=sdk/web python3 -B - <<'PYTHON'
+          from pathlib import Path
+          from webdriver_check import safari_session
+
+          with safari_session(Path('/usr/bin/safaridriver')):
+              print('Safari WebDriver opened an empty session')
+          PYTHON
+      - name: Build the Web SDK and verify Safari storage
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown --no-self-update
+          cargo fetch --locked --manifest-path sdk/web/wasm/Cargo.toml --target wasm32-unknown-unknown
+          python3 -B sdk/storage/sqlite/engine.py prepare
+          python3 -B sdk/web/build.py --package target/desktop-safari-web
+          python3 -B - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+
+          manifest = json.loads(Path('target/desktop-safari-web/manifest.json').read_text())
+          if manifest['source_commit'] != os.environ['GITHUB_SHA']:
+              raise SystemExit('Web SDK manifest does not identify the candidate commit')
+          print('Web SDK source:', manifest['source_commit'])
+          print('Packaged WASM:', manifest['files']['sdk/web/src/newim_web.wasm']['sha256'])
+          PYTHON
+          python3 -B sdk/web/check.py storage --safari

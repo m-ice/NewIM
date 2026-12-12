@@ -2,7 +2,7 @@ name: Windows desktop SDK
 
 on:
   push:
-    branches: ['codex/nim-windows-sdk-release']
+    branches: ['codex/nim-windows-sdk-release', 'codex/nim-desktop-sdk-release']
 
 permissions:
   contents: read
