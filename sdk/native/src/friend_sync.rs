@@ -1,7 +1,7 @@
-use crate::{Result, Status, client::Client, friend::valid_request_id};
+use crate::{Result, SessionStore, Status, client::Client, friend::valid_request_id};
 use newim_protocol::friend::{Direction, Request};
 use newim_sdk_core::store::{
-    Blob, Fence, FriendCacheItem, FriendCacheStore, FriendCacheTarget, FriendCollection, FriendKey,
+    Blob, Fence, FriendCacheItem, FriendCacheTarget, FriendCollection, FriendKey,
     MAX_FRIEND_CACHE_PAGE,
 };
 use serde_json::{Value, json};
@@ -132,7 +132,7 @@ fn next_list(collection: FriendCollection, tail: Option<FriendKey>) -> SnapshotS
     }
 }
 
-impl Client {
+impl<S: SessionStore> Client<S> {
     pub(crate) fn start_friend_sync(
         &mut self,
         request_id: String,
@@ -145,7 +145,7 @@ impl Client {
             return Err(Status::InvalidInput);
         }
         self.authorize_local_read()?;
-        let fence = self.store.fence().clone();
+        let fence = self.store.current_fence().clone();
         let step = if refresh {
             FriendSyncStep::Anchor
         } else if let Some(bootstrap) = &self.friend_bootstrap {
@@ -268,7 +268,7 @@ impl Client {
             id,
             request_id: after_request_id.unwrap_or_default(),
         });
-        let fence = self.store.fence().clone();
+        let fence = self.store.current_fence().clone();
         let page = self
             .store
             .list_cached_friends(&fence, kind, after.as_ref(), limit)?;

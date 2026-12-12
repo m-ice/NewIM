@@ -1,6 +1,7 @@
 use crate::{SqliteStore, conversation_sync, db, message_sync};
 use newim_sdk_core::store::*;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+#[cfg(not(target_arch = "wasm32"))]
 use std::{sync::mpsc, time::Duration};
 
 pub(crate) const COLUMNS: &str = "server_id,sender_id,client_id,conversation_id,sequence,server_time,schema_version,message_type,payload";
@@ -321,60 +322,70 @@ impl SqliteStore {
                         .map_err(db)
                 };
                 let (pending_count,recovery_required)=self.conn.query_row("SELECT (SELECT count(*) FROM pending_outbox),recovery_required FROM store_metadata WHERE id=1",[],|r|Ok((unsigned(r,0)?,r.get(1)?))).map_err(db)?;
-                let file_size =
-                    |name: &str| match std::fs::metadata(self.root.join("active").join(name)) {
-                        Ok(m) => Ok(m.len()),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
-                        Err(_) => Err(StoreError::Io),
-                    };
+                let revision = revision(&self.conn)?;
+                let page_count = number("page_count")?;
+                let free_pages = number("freelist_count")?;
+                let page_size = number("page_size")?;
+                let (database_bytes, wal_bytes) = self.storage_sizes()?;
                 Ok(Response::Metrics(Metrics {
-                    revision: revision(&self.conn)?,
-                    page_count: number("page_count")?,
-                    free_pages: number("freelist_count")?,
-                    page_size: number("page_size")?,
-                    database_bytes: file_size("store.db")?,
-                    wal_bytes: file_size("store.db-wal")?,
+                    revision,
+                    page_count,
+                    free_pages,
+                    page_size,
+                    database_bytes,
+                    wal_bytes,
                     pending_count,
                     recovery_required,
                 }))
             }
-            Action::Compact { budget_ms } => {
-                let handle = self.conn.get_interrupt_handle();
-                let (done, wait) = mpsc::channel();
-                let worker = std::thread::spawn({
-                    let ms = *budget_ms;
-                    move || {
-                        if wait.recv_timeout(Duration::from_millis(ms)).is_err() {
-                            handle.interrupt();
-                        }
-                    }
-                });
-                let result = (|| {
-                    let busy: i64 = self
-                        .conn
-                        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
-                        .map_err(db)?;
-                    if busy != 0 {
-                        return Err(StoreError::Busy);
-                    }
-                    // VACUUM attaches one private transient database; no public SQL is accepted.
-                    self.conn
-                        .set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 1)
-                        .map_err(db)?;
-                    let vacuum = self.conn.execute_batch("VACUUM").map_err(db);
-                    self.conn
-                        .set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)
-                        .map_err(db)?;
-                    vacuum?;
-                    Ok(Response::Compacted)
-                })();
-                let _ = done.send(());
-                worker.join().map_err(|_| StoreError::Io)?;
-                result
-            }
+            Action::Compact { budget_ms } => self.compact(*budget_ms),
             _ => self.mutate(r),
         }
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn storage_sizes(&self) -> Result<(u64, u64), StoreError> {
+        let file_size = |name: &str| match std::fs::metadata(self.root.join("active").join(name)) {
+            Ok(m) => Ok(m.len()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(_) => Err(StoreError::Io),
+        };
+        Ok((file_size("store.db")?, file_size("store.db-wal")?))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn compact(&self, budget_ms: u64) -> Result<Response, StoreError> {
+        let handle = self.conn.get_interrupt_handle();
+        let (done, wait) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            if wait.recv_timeout(Duration::from_millis(budget_ms)).is_err() {
+                handle.interrupt();
+            }
+        });
+        let result = (|| {
+            let busy: i64 = self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+                .map_err(db)?;
+            if busy != 0 {
+                return Err(StoreError::Busy);
+            }
+            // VACUUM attaches one private transient database; no public SQL is accepted.
+            self.conn
+                .set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 1)
+                .map_err(db)?;
+            let vacuum = self.conn.execute_batch("VACUUM").map_err(db);
+            self.conn
+                .set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)
+                .map_err(db)?;
+            vacuum?;
+            Ok(Response::Compacted)
+        })();
+        let _ = done.send(());
+        worker.join().map_err(|_| StoreError::Io)?;
+        result
+    }
+
     fn mutate(&mut self, r: &Request) -> Result<Response, StoreError> {
         let bytes = request_bytes(r)?;
         let tx = self
@@ -684,7 +695,7 @@ impl PendingMutationStore for SqliteStore {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
     use crate::Limits;

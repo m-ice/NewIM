@@ -1,5 +1,5 @@
 use crate::{
-    Result, Status,
+    Result, SessionStore, Status,
     client::{Client, Work},
     friend_sync::FriendSyncStep,
 };
@@ -55,7 +55,7 @@ pub(crate) fn valid_request_id(request_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-impl Client {
+impl<S: SessionStore> Client<S> {
     pub(crate) fn start_friend(
         &mut self,
         request_id: String,
@@ -125,7 +125,7 @@ impl Client {
         }
         let Ok(result) = pending
             .request
-            .decode_result(&self.store.fence().account, body.as_bytes())
+            .decode_result(&self.store.current_fence().account, body.as_bytes())
         else {
             return self.fail_friend(pending, pending.interruption_code());
         };

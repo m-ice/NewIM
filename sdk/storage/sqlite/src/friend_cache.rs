@@ -1,6 +1,7 @@
+#[cfg(not(target_arch = "wasm32"))]
+use crate::deadline::Deadline;
 use crate::{
     SqliteStore, db,
-    deadline::Deadline,
     operations::{bounded, row_read_error},
 };
 use newim_sdk_core::store::{
@@ -89,6 +90,7 @@ impl SqliteStore {
             return Err(StoreError::StaleGeneration);
         }
         let result = (|| {
+            #[cfg(not(target_arch = "wasm32"))]
             let _deadline = Deadline::new(&self.conn, 5_000);
             let behavior = if write {
                 TransactionBehavior::Immediate
@@ -96,6 +98,8 @@ impl SqliteStore {
                 TransactionBehavior::Deferred
             };
             let tx = self.conn.transaction_with_behavior(behavior).map_err(db)?;
+            #[cfg(target_arch = "wasm32")]
+            let changes_before = tx.total_changes();
             let state = tx
                 .query_row(
                     "SELECT published_slot,revision,staged_revision FROM friend_cache_state WHERE id=1",
@@ -104,6 +108,20 @@ impl SqliteStore {
                 )
                 .map_err(row_read_error)?;
             let result = operation(&tx, state)?;
+            #[cfg(target_arch = "wasm32")]
+            if write && tx.total_changes() != changes_before {
+                // The browser only exports a new SQLite image when this revision changes.
+                let updated = tx
+                    .execute(
+                        "UPDATE store_metadata SET revision=revision+1
+                     WHERE id=1 AND revision<9223372036854775807",
+                        [],
+                    )
+                    .map_err(db)?;
+                if updated != 1 {
+                    return Err(StoreError::CapacityExceeded);
+                }
+            }
             tx.commit().map_err(|error| {
                 if write {
                     StoreError::CommitOutcomeUnknown
@@ -197,6 +215,9 @@ impl FriendCacheStore for SqliteStore {
             };
             if revision != Some(after) {
                 return Err(StoreError::StaleRevision);
+            }
+            if target == FriendCacheTarget::Published && end == after {
+                return Ok(end);
             }
             if target == FriendCacheTarget::PublishStaging
                 && state.revision.is_some_and(|published| published > end)

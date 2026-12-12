@@ -1,5 +1,5 @@
 use crate::{
-    Result, Status,
+    Result, SessionStore, Status,
     client::{Client, Work},
     codec,
 };
@@ -54,7 +54,7 @@ fn wire_history_request(flight: &InFlightPage) -> delta::MessageDeltaRequest {
     }
 }
 
-impl Client {
+impl<S: SessionStore> Client<S> {
     pub(crate) fn message_snapshot(
         &mut self,
         conversation: &str,
@@ -121,7 +121,7 @@ impl Client {
             }
             let next = self.message_snapshot(&conversation, &[])?;
             if let Some(flight) =
-                InFlightPage::started(self.store.fence(), &next, completion.operation_id)
+                InFlightPage::started(self.store.current_fence(), &next, completion.operation_id)
             {
                 let wire = wire_history_request(&flight);
                 let bytes = delta::encode_message_delta_request(&wire)
@@ -131,6 +131,12 @@ impl Client {
                     delta::MESSAGE_DELTA_PATH,
                     codec::utf8(bytes)?,
                 )?;
+            } else {
+                // Starting an attempt can close the gap using already committed messages.
+                self.update(Event::MessageProgress {
+                    ticket,
+                    snapshot: &next,
+                })?;
             }
         }
         Ok(())
@@ -138,7 +144,7 @@ impl Client {
 
     fn fail_history(&mut self, flight: &InFlightPage, failure: GapFailure) -> Result<()> {
         let snapshot = self.message_snapshot(&flight.request().conversation_id, &[])?;
-        match flight.fail(self.store.fence(), &snapshot, self.now_ms, failure) {
+        match flight.fail(self.store.current_fence(), &snapshot, self.now_ms, failure) {
             Ok(action) => {
                 self.commit(action)?;
                 Ok(())
@@ -201,7 +207,13 @@ impl Client {
                 .collect::<Result<_>>()?,
         };
         let snapshot = self.message_snapshot(&request.conversation_id, &page.messages)?;
-        match flight.apply(self.store.fence(), &snapshot, page, self.now_ms, compare) {
+        match flight.apply(
+            self.store.current_fence(),
+            &snapshot,
+            page,
+            self.now_ms,
+            compare,
+        ) {
             Ok(action) => {
                 self.commit(action)?;
                 self.emit(
@@ -235,8 +247,13 @@ impl Client {
             GatewayFrame::Message(wire) if wire.conversation_id == conversation => {
                 let item = incoming(wire)?;
                 let snapshot = self.message_snapshot(conversation, std::slice::from_ref(&item))?;
-                let action =
-                    core::observe(self.store.fence(), &snapshot, item, self.now_ms, compare)?;
+                let action = core::observe(
+                    self.store.current_fence(),
+                    &snapshot,
+                    item,
+                    self.now_ms,
+                    compare,
+                )?;
                 let receipt = self.commit(action)?;
                 if receipt.affected > 0 {
                     self.emit(json!({"type":"messages_changed","conversationId":conversation}))?;

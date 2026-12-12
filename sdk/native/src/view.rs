@@ -1,4 +1,4 @@
-use crate::{Result, Status, client::Client};
+use crate::{Result, SessionStore, Status, client::Client};
 use newim_sdk_core::store::*;
 use serde_json::json;
 
@@ -10,7 +10,7 @@ fn sequence(value: &str) -> Result<i64> {
     Ok(parsed)
 }
 
-impl Client {
+impl<S: SessionStore> Client<S> {
     pub(crate) fn authorize_local_read(&self) -> Result<()> {
         if self
             .last_context
@@ -69,7 +69,7 @@ impl Client {
         let query = if pinned_first {
             let after = after
                 .as_deref()
-                .map(|cursor| PinnedFirstCursor::decode(cursor).ok_or(Status::InvalidInput))
+                .map(|token| PinnedFirstCursor::decode(token).ok_or(Status::InvalidInput))
                 .transpose()?;
             ConversationSyncQuery::PublishedPinnedFirst { after, limit }
         } else {
