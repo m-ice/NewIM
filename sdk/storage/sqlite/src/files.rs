@@ -50,9 +50,18 @@ pub fn lock_root(root: &Path) -> Result<RootLock, StoreError> {
     }
     let path = root.join("owner.lock");
     no_symlinks(&path)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     let nofollow = 0x100;
-    #[cfg(target_os = "linux")]
+    // Linux and Android use different O_NOFOLLOW values on ARM64 and x86_64.
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_arch = "aarch64"
+    ))]
+    let nofollow = 0x8000;
+    #[cfg(any(
+        all(target_os = "linux", not(target_arch = "aarch64")),
+        all(target_os = "android", target_arch = "x86_64")
+    ))]
     let nofollow = 0x20000;
     let lock = OpenOptions::new()
         .read(true)
