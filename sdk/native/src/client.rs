@@ -14,7 +14,7 @@ use newim_sdk_core::{
     store::*,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Deserialize)]
@@ -290,7 +290,7 @@ impl<S: SessionStore> Client<S> {
         self.output.pop_front();
     }
 
-    pub(crate) fn emit(&mut self, event: Value) -> Result<()> {
+    pub(crate) fn emit(&mut self, event: impl serde::Serialize) -> Result<()> {
         let bytes = serde_json::to_vec(&event).map_err(|_| Status::InternalFailure)?;
         if bytes.len() > MAX_EVENT_BYTES {
             return Err(Status::InternalFailure);

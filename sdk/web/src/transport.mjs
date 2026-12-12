@@ -60,11 +60,10 @@ function endpoint(method, path, bearer, signal, body) {
 
 export async function request(effect, bearer, signal) {
   const { method, path, body: payload } = effect;
-  if (method !== "POST") {
-    const settingsRequest = SETTINGS.test(path) &&
-      ((method === "GET" && payload === "") || (method === "PATCH" && typeof payload === "string"));
-    if (!settingsRequest) throw new TransportError("protocol");
-  }
+  const allowed = SETTINGS.test(path)
+    ? (method === "GET" && payload === "") || (method === "PATCH" && typeof payload === "string")
+    : method === "POST";
+  if (!allowed) throw new TransportError("protocol");
   const response = await endpoint(method, path, bearer, signal, method === "GET" ? undefined : payload);
   const traceId = response.headers.get("X-NewIM-Trace-Id");
   const body = await bodyText(response, MAX_EVENT_BYTES);

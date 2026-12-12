@@ -31,11 +31,14 @@ test("conversation settings methods are scoped to their HTTPS endpoint", async t
 
   for (const effect of [
     { method: "GET", path, body: "{}" },
+    { method: "POST", path, body: "{}" },
+    { method: "PATCH", path, body: { draft: "" } },
     { method: "PUT", path, body: "{}" },
+    { method: "GET", path: "/api/v1/sync/messages", body: "" },
     { method: "PATCH", path: "/api/v1/sync/messages", body: "{}" },
     { method: "PATCH", path: path + "?version=1", body: "{}" },
   ]) {
-    await assert.rejects(request(effect, bearer, signal), TransportError);
+    await assert.rejects(request(effect, bearer, signal), TransportError, `${effect.method} ${effect.path}`);
   }
   assert.equal(calls.length, 3);
 });
