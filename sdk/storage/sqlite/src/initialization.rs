@@ -10,6 +10,7 @@ pub(crate) struct Identity {
 }
 pub(crate) fn read(root: &Path) -> Result<Option<Identity>, StoreError> {
     let path = root.join("initialized");
+    files::check_object(&path, false)?;
     let bytes = match fs::metadata(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(StoreError::Io),
@@ -69,8 +70,7 @@ pub(crate) fn prepare(
     if root.join("initialized").exists() && !recovery {
         return Err(StoreError::RecoveryRequired);
     }
-    fs::create_dir(active).map_err(|_| StoreError::Io)?;
-    files::sync_dir(root)?;
+    files::create_active(root, active)?;
     Ok((true, identity))
 }
 pub(crate) fn publish(root: &Path, account: &str, instance: &str) -> Result<(), StoreError> {

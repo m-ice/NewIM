@@ -10,9 +10,12 @@ make build check
 make store-idempotency store-migrations store-maintenance store-recovery
 ```
 
-Only prepare/fetch use the network. Missing or mismatched native caches fail closed. The core/protocol wasm build excludes this native crate. Current native host support is macOS/Linux; Windows/phone integration requires a separate platform task.
+Only prepare/fetch use the network. Missing or mismatched native caches fail closed. The core/protocol wasm build excludes this native crate.
+See the [desktop SDK](../../desktop/README.md) for macOS, Linux and Windows x64 MSVC builds.
+The [iOS SDK](../../ios/README.md) builds the same locked SQLite source for devices and simulators.
+The [Android SDK](../../android/README.md) builds it for both Android ABIs and links it into the AAR.
 
-Each account has a private mode-0700 directory and one kernel-lock owner. Use a resolved path without symlink components. The adapter rejects sharing the same directory across accounts. Hosts must keep the directory private and trusted; protection against another process with the same OS UID concurrently replacing path components is outside this filesystem boundary. SQLite files contain plaintext local data; OS encryption/key storage belongs to platform/security tasks. Production code emits no SQL/payload/account/path logs. Public error codes and Metrics provide host observability.
+Each account has a private directory and one kernel-lock owner. Use a resolved path without symlink components. On Unix set mode 0700. On Windows use a fixed local volume with persistent ACLs and an application-controlled parent. Let the SDK create the account directory with a protected ACL, or provision an ACL that grants only the current user, SYSTEM and local Administrators access and propagates the user's access to children. The SDK verifies existing account files and rejects reparse points. Preserve private ACLs when restoring files from backup. Hosts must keep parent directories trusted against concurrent replacement. The adapter rejects sharing the same directory across accounts. SQLite files contain plaintext local data; OS encryption/key storage belongs to platform/security tasks. Production code emits no SQL/payload/account/path logs. Public error codes and Metrics provide host observability.
 
 Operation IDs increase for mutations within each generation. The most recent successful enqueue/apply/trim request has an exact retry receipt; older operations expire explicitly. Queries don't consume IDs. AdvanceGeneration returns a new fence and invalidates old requests/completions; if that completion is lost, reopen to obtain the persisted fence. Existing message/pending results roll back the whole attempted batch, including unread/cursor changes, and require explicit reconciliation. No existing payload overwrite API exists. Limits reject excess data instead of dropping pending entries.
 

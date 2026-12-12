@@ -11,6 +11,9 @@ newim-sdk-core = { path = "../../core" }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["limits"] }
 libsqlite3-sys = "=0.38.2"
 
+[target.'cfg(windows)'.dependencies]
+newim-store-windows = { path = "windows" }
+
 [dev-dependencies]
 newim-protocol = { path = "../../../core/protocol/rust" }
 serde_json = { version = "=1.0.151", features = ["raw_value"] }

@@ -25,7 +25,12 @@ fn main() {
     );
     assert_eq!(env::var("SQLITE3_STATIC").as_deref(), Ok("1"));
     assert_eq!(env::var("SQLITE3_NO_PKG_CONFIG").as_deref(), Ok("1"));
-    assert!(engine.join("libsqlite3.a").is_file());
+    let archive = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        "sqlite3.lib"
+    } else {
+        "libsqlite3.a"
+    };
+    assert!(engine.join(archive).is_file(), "SQLite archive missing");
     println!(
         "cargo:rerun-if-changed={}",
         engine.join("identity").display()

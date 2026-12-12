@@ -119,7 +119,7 @@ fn real_corruption_never_reports_pending_recovered() {
     );
 }
 #[test]
-fn recovery_marker_interruption_and_symlinks() {
+fn recovery_marker_interruption() {
     let d = Directory::new();
     drop(d.open());
     fs::write(d.0.join("RECOVERY"), b"interrupted").unwrap();
@@ -134,6 +134,13 @@ fn recovery_marker_interruption_and_symlinks() {
     drop(s);
     fs::write(d.0.join("RECOVERY"), b"interrupted").unwrap();
     drop(rebuild(&d.0, "alice", Limits::default()).unwrap());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn symlink_account_roots_are_rejected() {
+    let d = Directory::new();
+    drop(d.open());
     let other = Directory::new();
     std::os::unix::fs::symlink(&d.0, &other.0).unwrap();
     assert!(matches!(
@@ -142,6 +149,97 @@ fn recovery_marker_interruption_and_symlinks() {
     ));
     fs::remove_file(&other.0).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn sqlite_files_with_public_acl_are_rejected() {
+    for name in [
+        "store.db",
+        "store.db-wal",
+        "store.db-shm",
+        "store.db-journal",
+    ] {
+        let d = Directory::new();
+        drop(d.open());
+        let path = d.0.join("active").join(name);
+        if !path.exists() {
+            fs::write(&path, []).unwrap();
+        }
+        // Use the well-known Everyone SID so the check works on localized Windows.
+        let result = Command::new("icacls.exe")
+            .arg(&path)
+            .args(["/grant", "*S-1-1-0:(R)"])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "could not prepare the ACL fixture");
+        assert!(
+            matches!(
+                SqliteStore::open(&d.0, "alice", Limits::default()),
+                Err(StoreError::InvalidInput)
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn interrupted_directory_publish_recovers_empty_staging() {
+    let d = Directory::new();
+    newim_store_windows::prepare_root(&d.0).unwrap();
+    let staging = d.0.join("active.creating");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("unexpected"), b"keep").unwrap();
+    assert!(matches!(
+        SqliteStore::open(&d.0, "alice", Limits::default()),
+        Err(StoreError::RecoveryRequired)
+    ));
+    assert!(!d.0.join("active").exists());
+    assert_eq!(fs::read(staging.join("unexpected")).unwrap(), b"keep");
+    fs::remove_file(staging.join("unexpected")).unwrap();
+    let mut store = d.open();
+    run(&mut store, 1, Action::Enqueue(pending(1))).unwrap();
+    drop(store);
+    assert!(!staging.exists());
+    assert!(matches!(
+        run(&mut d.open(), 1, Action::Enqueue(pending(1))),
+        Ok(Response::Committed(Receipt { replayed: true, .. }))
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn interrupted_marker_write_retries_from_committed_state() {
+    for partial in [&b""[..], &b"NewIM"[..]] {
+        let d = Directory::new();
+        let mut store = d.open();
+        let fence = store.fence().clone();
+        run(&mut store, 1, Action::Enqueue(pending(1))).unwrap();
+        drop(store);
+        fs::remove_file(d.0.join("initialized")).unwrap();
+        fs::write(d.0.join("active/initialized.next"), partial).unwrap();
+
+        let mut reopened = d.open();
+        assert_eq!(reopened.fence(), &fence);
+        assert!(matches!(
+            run(&mut reopened, 1, Action::Enqueue(pending(1))),
+            Ok(Response::Committed(Receipt { replayed: true, .. }))
+        ));
+        drop(reopened);
+        fs::write(d.0.join("active/recovery.next"), partial).unwrap();
+        quarantine(&d.0, "interrupted").unwrap();
+        quarantine(&d.0, "interrupted").unwrap();
+        assert_eq!(
+            salvage_pending(&d.0, "interrupted", "alice", None, 1)
+                .unwrap()
+                .items,
+            vec![pending(1)]
+        );
+        drop(rebuild(&d.0, "alice", Limits::default()).unwrap());
+        assert!(snapshot(&mut d.open()).recovery_required);
+    }
+}
+
 #[test]
 fn oversized_quarantine_row_is_error_not_empty_page() {
     let d = Directory::new();
@@ -220,9 +318,14 @@ fn interrupted_first_initialization_is_resumed_only_with_supported_committed_sch
     // A missing/partial database in an existing directory is ambiguous and must fail closed.
     for bytes in [None, Some(Vec::new()), Some(vec![0; 32])] {
         let d = Directory::new();
-        use std::os::unix::fs::PermissionsExt;
+        #[cfg(windows)]
+        newim_store_windows::prepare_root(&d.0).unwrap();
         fs::create_dir_all(d.0.join("active")).unwrap();
-        fs::set_permissions(&d.0, fs::Permissions::from_mode(0o700)).unwrap();
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&d.0, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         if let Some(data) = &bytes {
             fs::write(d.0.join("active/store.db"), data).unwrap();
         }

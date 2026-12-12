@@ -1,0 +1,16 @@
+{
+  "abi": 1,
+  "targets": [
+    {"target": "aarch64-apple-darwin", "builder": "native", "package": "lib/libnewim_native.a"},
+    {"target": "x86_64-apple-darwin", "builder": "native", "package": "lib/libnewim_native.a"},
+    {"target": "aarch64-unknown-linux-gnu", "builder": "native", "package": "lib/libnewim_native.a"},
+    {"target": "x86_64-unknown-linux-gnu", "builder": "native", "package": "lib/libnewim_native.a"},
+    {"target": "x86_64-pc-windows-msvc", "builder": "native", "package": "lib/newim_native.lib"}
+  ],
+  "web": {
+    "target": "wasm32-unknown-unknown",
+    "browsers": ["Chrome", "Firefox", "Safari"],
+    "builder": "wasm",
+    "entry": "sdk/web/src/client.mjs"
+  }
+}

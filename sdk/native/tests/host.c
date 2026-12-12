@@ -1,10 +1,13 @@
-#define _POSIX_C_SOURCE 200809L
-
 #include "newim_native.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#endif
 
 static int open_client(const char *root, const char *account, newim_native_client *client) {
     return newim_native_open((const uint8_t *)root, strlen(root),
@@ -64,23 +67,52 @@ static void smoke(const char *root, const char *account) {
     puts("native C ABI checks passed");
 }
 
+/* Read through the line ending even when the command cannot fit in the buffer. */
+static int read_command(char *line, size_t capacity) {
+    size_t count = 0;
+    int valid = 1;
+    int ch;
+    while ((ch = fgetc(stdin)) != EOF && ch != '\n') {
+        if (ch == '\0') valid = 0;
+        if (count + 1 < capacity) {
+            line[count++] = (char)ch;
+        } else {
+            valid = 0;
+        }
+    }
+    check(!ferror(stdin), "read relay command");
+    if (ch == EOF && count == 0) return 0;
+    if (count > 0 && line[count - 1] == '\r') --count;
+    line[count] = '\0';
+    return valid ? 1 : -1;
+}
+
 static void relay(const char *root, const char *account) {
+#ifdef _WIN32
+    check(_setmode(_fileno(stdin), _O_BINARY) != -1, "relay input mode");
+    check(_setmode(_fileno(stdout), _O_BINARY) != -1, "relay output mode");
+#endif
+    const char submit_prefix[] = "SUBMIT\t";
+    const size_t prefix_size = sizeof(submit_prefix) - 1;
+    const size_t line_capacity = NEWIM_NATIVE_MAX_EVENT_BYTES + prefix_size + sizeof("\r");
     newim_native_client client = 0;
     uint8_t *output = malloc(NEWIM_NATIVE_MAX_EVENT_BYTES);
-    char *line = NULL;
-    size_t cap = 0;
-    ssize_t count;
-    check(output != NULL, "event buffer");
+    char *line = malloc(line_capacity);
+    check(output != NULL && line != NULL, "relay buffers");
     check(open_client(root, account, &client) == NEWIM_NATIVE_OK, "open relay client");
     puts("READY");
     fflush(stdout);
-    while ((count = getline(&line, &cap, stdin)) > 0) {
+    int line_status;
+    while ((line_status = read_command(line, line_capacity)) != 0) {
         size_t size = 0;
-        if (line[count-1] == '\n') {
-            line[count-1] = '\0';
+        if (line_status < 0) {
+            check(strncmp(line, submit_prefix, prefix_size) == 0, "invalid relay command");
+            printf("SUBMIT\t%d\n", NEWIM_NATIVE_INVALID_INPUT);
+            fflush(stdout);
+            continue;
         }
-        if (strncmp(line, "SUBMIT\t", 7) == 0) {
-            printf("SUBMIT\t%d\n", submit(client, line+7));
+        if (strncmp(line, submit_prefix, prefix_size) == 0) {
+            printf("SUBMIT\t%d\n", submit(client, line + prefix_size));
         } else if (strcmp(line, "NEXT") == 0) {
             int status = newim_native_next(client, output, NEWIM_NATIVE_MAX_EVENT_BYTES, &size);
             printf("NEXT\t%d\t", status);
@@ -105,13 +137,41 @@ static void relay(const char *root, const char *account) {
     check(newim_native_close(client) == NEWIM_NATIVE_OK, "close relay client");
 }
 
-int main(int argc, char **argv) {
-    check(argc == 4, "usage");
-    if (strcmp(argv[1], "--check") == 0) {
-        smoke(argv[2], argv[3]);
+static int run_host(const char *mode, const char *root, const char *account) {
+    if (strcmp(mode, "--check") == 0) {
+        smoke(root, account);
     } else {
-        check(strcmp(argv[1], "--relay") == 0, "command");
-        relay(argv[2], argv[3]);
+        check(strcmp(mode, "--relay") == 0, "command");
+        relay(root, account);
     }
     return 0;
 }
+
+#ifdef _WIN32
+static char *utf8_argument(const wchar_t *wide) {
+    const int count = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, NULL, 0, NULL, NULL);
+    check(count > 0, "command argument");
+    char *utf8 = malloc((size_t)count);
+    check(utf8 != NULL, "command argument buffer");
+    check(WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, utf8, count, NULL, NULL) == count,
+          "command argument");
+    return utf8;
+}
+
+int wmain(int argc, wchar_t **argv) {
+    check(argc == 4, "usage");
+    char *mode = utf8_argument(argv[1]);
+    char *root = utf8_argument(argv[2]);
+    char *account = utf8_argument(argv[3]);
+    const int status = run_host(mode, root, account);
+    free(account);
+    free(root);
+    free(mode);
+    return status;
+}
+#else
+int main(int argc, char **argv) {
+    check(argc == 4, "usage");
+    return run_host(argv[1], argv[2], argv[3]);
+}
+#endif

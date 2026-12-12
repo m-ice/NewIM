@@ -1,0 +1,48 @@
+name: Windows desktop SDK
+
+on:
+  push:
+    branches: ['codex/nim-windows-sdk-release']
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: '1.98.1-x86_64-pc-windows-msvc'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify native package, ABI and SQLite recovery
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $installation) { throw 'Visual Studio x64 C++ tools are missing' }
+          $devShell = Join-Path $installation 'Common7\Tools\Launch-VsDevShell.ps1'
+          & $devShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          Remove-Item Env:CL,Env:_CL_,Env:LINK,Env:_LINK_ -ErrorAction SilentlyContinue
+          Get-Command cl.exe,lib.exe,dumpbin.exe
+          python --version
+
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          python -B sdk/storage/sqlite/engine.py prepare
+          python -B -m unittest discover -s sdk/desktop -p test_build.py
+          $package = 'target/desktop-windows-x64'
+          python -B sdk/desktop/build.py $package
+          python -B sdk/desktop/check.py matrix --native --package $package
+          python -B sdk/desktop/check.py abi --package $package
+          python -B sdk/storage/sqlite/engine.py run cargo test -p newim-store-sqlite --locked --offline --test migrations --test recovery
+
+          $manifest = Get-Content "$package/manifest.json" -Raw
+          if (($manifest | ConvertFrom-Json).source_commit -ne $env:GITHUB_SHA) {
+            throw 'Windows SDK manifest does not identify the candidate commit'
+          }
+          Write-Output $manifest

@@ -13,9 +13,14 @@ fn db(e: rusqlite::Error) -> StoreError {
     StoreError::Io
 }
 fn legacy(d: &Directory) {
-    use std::os::unix::fs::PermissionsExt;
+    #[cfg(windows)]
+    newim_store_windows::prepare_root(&d.0).unwrap();
     std::fs::create_dir_all(d.0.join("active")).unwrap();
-    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let conn = d.db();
     conn.execute_batch(migrations_source::SQL1).unwrap();
     conn.execute_batch("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, checksum TEXT NOT NULL, script BLOB NOT NULL); PRAGMA application_id=1313426737; PRAGMA user_version=1;").unwrap();

@@ -610,6 +610,13 @@ DEALINGS IN THE SOFTWARE.
 
 The native adapter statically links official public-domain SQLite 3.53.4. Binding and helper notices follow; MIT is selected where dual licensed. SQLite source identity is pinned in sdk/storage/sqlite/source-lock.json. SQLCipher and bundled SQLite are not linked. Distributing entire third-party source archives additionally requires preserving all notices already in those archives.
 
+## Windows storage bindings
+
+- windows-sys 0.61.2: https://static.crates.io/crates/windows-sys/windows-sys-0.61.2.crate. SHA-256: `ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc`. MIT notice: `sdk/storage/sqlite/windows/licenses/windows-sys-0.61.2-MIT.txt`.
+- windows-link 0.2.1: https://static.crates.io/crates/windows-link/windows-link-0.2.1.crate. SHA-256: `f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5`. MIT notice: `sdk/storage/sqlite/windows/licenses/windows-link-0.2.1-MIT.txt`.
+
+The Windows SDK package includes these notices in its `licenses/` directory.
+
 ## bitflags 2.13.2
 
 Source: https://static.crates.io/crates/bitflags/bitflags-2.13.2.crate. Archive SHA-256: `3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06`. Role: native runtime.

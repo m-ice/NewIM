@@ -17,7 +17,7 @@ fn name_valid(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 fn marker_name(root: &Path) -> Result<String, StoreError> {
-    files::no_symlinks(&root.join("RECOVERY"))?;
+    files::check_object(&root.join("RECOVERY"), false)?;
     let meta = fs::metadata(root.join("RECOVERY")).map_err(|_| StoreError::RecoveryRequired)?;
     if meta.len() > 128 {
         return Err(StoreError::RecoveryRequired);
@@ -38,19 +38,19 @@ pub fn quarantine(root: impl AsRef<Path>, name: &str) -> Result<RecoveryReport, 
     }
     let active = files::safe_active(root)?;
     let dest = root.join(format!("quarantine-{name}"));
-    files::no_symlinks(&dest)?;
+    files::check_object(&dest, true)?;
     if !root.join("RECOVERY").exists() {
         if dest.exists() || !active.is_dir() {
             return Err(StoreError::RecoveryRequired);
         }
-        files::marker(&root.join("RECOVERY"), name.as_bytes())?;
+        files::begin_recovery(root, name.as_bytes())?;
     }
     let previous = marker_name(root)?;
     if previous != name {
         // A failed rebuild may have a partial active directory. Preserve it under a
         // fresh name without ever replacing the original incident's quarantine.
         let prior = root.join(format!("quarantine-{previous}"));
-        files::no_symlinks(&prior)?;
+        files::check_object(&prior, true)?;
         if !prior.is_dir() || !active.is_dir() || dest.exists() {
             return Err(StoreError::RecoveryRequired);
         }
@@ -64,8 +64,7 @@ pub fn quarantine(root: impl AsRef<Path>, name: &str) -> Result<RecoveryReport, 
         if !active.is_dir() {
             return Err(StoreError::RecoveryRequired);
         }
-        fs::rename(active, &dest).map_err(|_| StoreError::Io)?;
-        files::sync_dir(root)?;
+        files::quarantine_active(&active, &dest)?;
     }
     Ok(RecoveryReport {
         quarantine: name.into(),
@@ -82,7 +81,7 @@ pub fn rebuild(
     let lock = files::lock_root(root)?;
     let name = marker_name(root)?;
     let quarantine = root.join(format!("quarantine-{name}"));
-    files::no_symlinks(&quarantine)?;
+    files::check_object(&quarantine, true)?;
     if !quarantine.is_dir() {
         return Err(StoreError::RecoveryRequired);
     }
@@ -104,10 +103,7 @@ pub fn rebuild(
     if !required {
         return Err(StoreError::RecoveryRequired);
     }
-    files::sync_dir(&root.join("active"))?;
-    files::sync_dir(root)?;
-    fs::remove_file(root.join("RECOVERY")).map_err(|_| StoreError::Io)?;
-    files::sync_dir(root)?;
+    files::finish_recovery(root)?;
     Ok(store)
 }
 /// 只读分页导出；无法完整读取时显式失败 / Read-only bounded export; unreadable pending is an error.
@@ -152,13 +148,14 @@ pub fn salvage_pending(
 fn open_quarantine(root: &Path, name: &str) -> Result<Connection, StoreError> {
     crate::verify_engine()?;
     let dir = root.join(format!("quarantine-{name}"));
+    files::check_object(&dir, true)?;
     for path in [
-        &dir,
         &dir.join("store.db"),
         &dir.join("store.db-wal"),
         &dir.join("store.db-shm"),
+        &dir.join("store.db-journal"),
     ] {
-        files::no_symlinks(path)?;
+        files::check_object(path, false)?;
     }
     let conn = Connection::open_with_flags(
         dir.join("store.db"),
