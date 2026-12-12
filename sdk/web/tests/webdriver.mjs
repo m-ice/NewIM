@@ -1,11 +1,42 @@
+import { setTimeout as delay } from "node:timers/promises";
+
+async function waitForStoragePage(request, url) {
+  // Navigation can return before the fixture module installs its handler.
+  const deadline = performance.now() + 3_000;
+  const probe = { args: [], script: `
+return {
+  url: location.href,
+  readyState: document.readyState,
+  marker: document.documentElement?.dataset.newimStorageReady ?? null,
+};
+` };
+  let page = null;
+  while (performance.now() < deadline) {
+    const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+    try {
+      page = await request("POST", "/execute/sync", probe, remaining);
+    } catch (error) {
+      if (error.name !== "TimeoutError") throw error;
+      break;
+    }
+    if (page?.url === url && page.marker === "true") return;
+    if (page?.url !== url && page?.url !== "about:blank") {
+      throw new Error(`WebDriver storage test page opened an unexpected URL: expected ${url}; received ${JSON.stringify(page)}`);
+    }
+    const timeLeft = deadline - performance.now();
+    if (timeLeft > 0) await delay(Math.min(25, timeLeft));
+  }
+  throw new Error(`WebDriver storage test page did not load: expected ${url}; last probe ${JSON.stringify(page)}`);
+}
+
 export async function openWebDriver(port, sessionPath) {
   const base = "http://127.0.0.1:" + port + sessionPath;
-  async function request(method, path, payload) {
+  async function request(method, path, payload, timeout = 45_000) {
     const response = await fetch(base + path, {
       method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(45_000),
+      signal: AbortSignal.timeout(timeout),
     });
     const { value } = await response.json();
     if (!response.ok) throw new Error("WebDriver " + method + " " + path + ": " + (value.message || value.error));
@@ -28,12 +59,11 @@ export async function openWebDriver(port, sessionPath) {
     async openPage(origin) {
       const { handle } = await inTab(initialTab, () => request("POST", "/window/new", { type: "tab" }));
       const send = (method, path, payload) => inTab(handle, () => request(method, path, payload));
-      await send("POST", "/url", { url: origin + "/webdriver" });
-      const ready = await send("POST", "/execute/sync", {
-        args: [],
-        script: 'return document.documentElement.dataset.newimStorageReady === "true";',
+      const url = origin + "/webdriver";
+      await inTab(handle, async () => {
+        await request("POST", "/url", { url });
+        await waitForStoragePage(request, url);
       });
-      if (!ready) throw new Error("WebDriver storage test page did not load");
       return {
         close: () => send("DELETE", "/window"),
         async call(method, ...parameters) {
