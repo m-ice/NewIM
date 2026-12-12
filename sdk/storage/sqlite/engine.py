@@ -110,16 +110,20 @@ def verify_engine(dest):
     command([str(dest / 'probe')])
 
 
+def cargo_environment(dest):
+    env = {key: value for key, value in os.environ.items() if not key.startswith(('SQLITE3_', 'SQLCIPHER_', 'LIBSQLITE3_'))}
+    env.update(SQLITE3_LIB_DIR=str(dest), SQLITE3_INCLUDE_DIR=str(SOURCE), SQLITE3_STATIC='1', SQLITE3_NO_PKG_CONFIG='1', NEWIM_SQLITE_ENGINE=str(dest))
+    return env
+
+
 def run(args):
     verify_source()
     dest, _, _, _ = configuration()
     verify_engine(dest)
     if not args or args[0] != 'cargo' or '--locked' not in args or '--offline' not in args:
         raise RuntimeError('Native runner requires cargo --locked --offline')
-    env = {key: value for key, value in os.environ.items() if not key.startswith(('SQLITE3_', 'SQLCIPHER_', 'LIBSQLITE3_'))}
-    env.update(SQLITE3_LIB_DIR=str(dest), SQLITE3_INCLUDE_DIR=str(SOURCE), SQLITE3_STATIC='1', SQLITE3_NO_PKG_CONFIG='1', NEWIM_SQLITE_ENGINE=str(dest))
     # No shell interpolation and no network fetch in this path.
-    command(args, cwd=ROOT, env=env)
+    command(args, cwd=ROOT, env=cargo_environment(dest))
 
 
 if __name__ == '__main__':
