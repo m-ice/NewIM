@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from build import ROOT
 
 sys.path[:0] = [str(ROOT / "infra/db"), str(ROOT / "sdk/native/tests")]
-from runtime import Commands, Database, Failure, LOCK, image_identity
+from runtime import Commands, Database, Failure, LOCK, image_identity, locked_metadata
 from tls_host import Pipe, require
 
 
@@ -39,6 +39,18 @@ class WSLCommands(Commands):
         return super().run(argv, **kwargs)
 
 
+def pull_fixture_image(commands):
+    platform = "linux/amd64"
+    # A containerd store indexes the pulled object by its top-level digest.
+    selector = LOCK["repository"] + "@" + locked_metadata(platform)["manifest"]
+    result = commands.run(["docker", "pull", "--platform", platform, selector],
+                          timeout=180, label="wsl-locked-image-pull", check=False)
+    if result.returncode:
+        details = result.stderr.decode(errors="replace").strip()
+        raise Failure(f"Docker could not pull the locked PostgreSQL image (exit {result.returncode}): {details}")
+    return selector
+
+
 def probe(commands):
     result = commands.run(["docker", "info", "--format", "{{json .}}"], label="wsl-docker-info")
     info = json.loads(result.stdout)
@@ -48,12 +60,7 @@ def probe(commands):
             "WSL Docker must enforce memory, CPU and process limits")
     print(f"WSL Docker {info['ServerVersion']} linux/amd64 with resource limits", flush=True)
 
-    selector = LOCK["repository"] + "@" + LOCK["index"]
-    result = commands.run(["docker", "pull", "--platform", "linux/amd64", selector],
-                          timeout=180, label="wsl-locked-image-pull", check=False)
-    if result.returncode:
-        details = result.stderr.decode(errors="replace").strip()
-        raise Failure(f"Docker could not pull the locked PostgreSQL image (exit {result.returncode}): {details}")
+    selector = pull_fixture_image(commands)
     image, platform = image_identity(commands)
     with Database(commands, image, platform) as db:
         print(f"PostgreSQL {LOCK['server_version_num']} from {selector}", flush=True)

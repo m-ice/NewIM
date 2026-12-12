@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import call, patch
 
-from wsl_check import Commands, Failure, WSLCommands
+from wsl_check import Commands, Failure, LOCK, WSLCommands, pull_fixture_image
 
 
 class WSLCommandsTests(unittest.TestCase):
@@ -54,3 +54,11 @@ class WSLCommandsTests(unittest.TestCase):
     def test_wsl_requires_windows(self):
         with patch("wsl_check.sys.platform", "linux"), self.assertRaisesRegex(Failure, "Windows Python"):
             WSLCommands(self.directory / "rejected", "newim-tls-test")
+
+    def test_pull_addresses_the_locked_platform_manifest(self):
+        platform = "linux/amd64"
+        selector = LOCK["repository"] + "@" + LOCK["platforms"][platform]["manifest"]
+        with patch.object(Commands, "run", return_value=CompletedProcess([], 0)) as run:
+            self.assertEqual(pull_fixture_image(self.commands), selector)
+        run.assert_called_once_with(self.docker + ["pull", "--platform", platform, selector],
+                                    timeout=180, label="wsl-locked-image-pull", check=False)
