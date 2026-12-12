@@ -8,8 +8,6 @@
 
 使用 Flutter 3.50.1、JDK 17、Android SDK 及 Xcode。参考应用最低支持 Android API 24、iOS 16。
 Android 构建时将 Flutter SDK 放在纯 ASCII 路径，避免 Gradle 插件误读 SDK 位置。
-Android APK 支持 ARM64 与 x86-64。按架构生成 APK 时使用
-`flutter build apk --split-per-abi --target-platform android-arm64,android-x64`。
 先构建 Android SDK 的 release AAR 和 iOS SDK 的 NewIMNative XCFramework，再从 NewIM 根目录暂存所需平台的产物。两个选项可以单独使用。
 带版本声明的 AAR 须与 Flutter 插件的 Android 依赖版本一致。
 带版本声明的 XCFramework 须与 Flutter 工作区 `Cargo.lock` 中的 `newim-sdk-native` 版本一致。
@@ -22,8 +20,10 @@ flutter build apk --debug --no-pub
 flutter build ios --debug --simulator --no-pub
 ```
 
-参考应用验收使用已提交的 `pubspec.lock`。如本机设置了其他软件包镜像，请在运行验收的终端中使用
-`export PUB_HOSTED_URL=https://pub.dev`，与锁文件中的来源一致。
+参考应用验收使用已提交的 `pubspec.lock`。如本机设置了其他软件包镜像，在运行上述命令前，
+在当前终端执行 `export PUB_HOSTED_URL=https://pub.dev`，与锁文件中的来源一致。
+完成依赖解析后，也可以按架构生成 APK，运行
+`flutter build apk --no-pub --split-per-abi --target-platform android-arm64,android-x64`。
 
 应用外壳来自 Flutter 3.50.1 模板，UI 使用同一工具链的 [material_ui 1.1.0](https://pub.dev/packages/material_ui/versions/1.1.0)。[模板许可证](LICENSE.flutter)和 UI 依赖许可证均为 BSD 3-Clause，编译后的应用由 Flutter 生成依赖许可证清单。
 
@@ -39,7 +39,7 @@ flutter build ios --debug --simulator --no-pub
 
 在 Android 真机验收 FCM 时，为 `io.newim.reference_flutter` 配置 Firebase 测试应用。
 使用 Google Services Gradle 插件为该应用生成资源，将包含 `values/values.xml` 的资源目录
-通过 `ORG_GRADLE_PROJECT_newimFcmResources` 提供给 `flutter build apk --debug`。
+通过 `ORG_GRADLE_PROJECT_newimFcmResources` 提供给 `flutter build apk --debug --no-pub`。
 获准显示通知后，应用读取当前 FCM 令牌并向 SDK 登记。系统撤销通知权限时，SDK 清理现有登记。
 账号内的推送偏好单独保存。
 系统托盘的通知点击通过既有 Android 会话入口执行同步。
@@ -63,7 +63,8 @@ flutter build ios --debug --simulator --no-pub
 ## 模拟器验收
 
 ```sh
-flutter test -d <模拟器ID> integration_test/native_session_test.dart
+flutter pub get --enforce-lockfile
+flutter test --no-pub -d <模拟器ID> integration_test/native_session_test.dart
 ```
 
 检查应用中的真实原生通道注册、凭据源绑定及协议版本校验。

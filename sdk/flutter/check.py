@@ -10,6 +10,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 APP = ROOT / "apps" / "reference-flutter"
+APP_PUB_GET = ("pub", "get", "--enforce-lockfile")
 
 
 def flutter() -> Path:
@@ -33,12 +34,8 @@ def contract():
     run(HERE, "test", "--no-pub", "test/channel_test.dart")
 
 
-def resolve_app_dependencies():
-    run(APP, "pub", "get", "--enforce-lockfile")
-
-
 def store():
-    resolve_app_dependencies()
+    run(APP, *APP_PUB_GET)
     run(APP, "analyze", "--no-pub", "lib", "test", "integration_test")
     run(APP, "test", "--no-pub", "test/conversation_store_test.dart", "test/reference_lifecycle_test.dart",
         "test/friend_store_test.dart")
@@ -55,7 +52,7 @@ def devices():
 
 
 def lifecycle():
-    resolve_app_dependencies()
+    run(APP, *APP_PUB_GET)
     run(APP, "test", "--no-pub", "test/reference_lifecycle_test.dart")
     run_devices("android", "ios", options=("--lifecycle",))
 
