@@ -20,7 +20,7 @@ import time
 import uuid
 from zipfile import ZipFile
 
-from check import APP, ROOT, flutter
+from check import APP, APP_PUB_GET, ROOT, flutter
 from prepare_native import prepare_android, prepare_ios
 
 ANDROID_ID = "io.newim.reference_flutter"
@@ -414,7 +414,7 @@ def check_device(platform, scenario=run_scenario):
         prepare_ios(directory)
     else:
         prepare_android(directory)
-    run(flutter_command("pub", "get"), cwd=APP)
+    run(flutter_command(*APP_PUB_GET), cwd=APP)
     with ExitStack() as cleanup:
         if platform == "ios":
             run(flutter_command("build", "ios", "--simulator", "--debug", "--no-pub"), cwd=APP, timeout=360)
@@ -440,7 +440,7 @@ def prepare_paired():
     ios_dir, ios, _ = load_native("ios")
     prepare_android(android_dir)
     prepare_ios(ios_dir)
-    run(flutter_command("pub", "get"), cwd=APP)
+    run(flutter_command(*APP_PUB_GET), cwd=APP)
     run(flutter_command("build", "ios", "--simulator", "--debug", "--no-pub"), cwd=APP, timeout=360)
     return android.emulator(), ios, fixture
 

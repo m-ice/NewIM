@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform as host_platform
 import sys
+from tempfile import TemporaryDirectory
 import uuid
 
 from auth_suite import restart_database, result_errors
@@ -128,7 +129,7 @@ def performance_host(commands):
             'cpu_model': cpu.strip(), 'memory_bytes': int(memory), 'logical_cpus': os.cpu_count()}
 
 
-def save_performance_report(db, source, binaries):
+def save_performance_report(db, source, binary_dir, binaries):
     commands, directory = db.commands, db.commands.directory
     if performance_source(commands) != source:
         raise Failure('source changed during the performance run')
@@ -137,7 +138,7 @@ def save_performance_report(db, source, binaries):
         '{{.HostConfig.NetworkMode}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.PidsLimit}}',
         db.container_id,
     ], label='baseline-executed-container-config').stdout.decode().split()
-    versions = commands.run(['go', 'version', '-m', str(directory / 'newim-gateway')],
+    versions = commands.run(['go', 'version', '-m', str(binary_dir / 'newim-gateway')],
                             label='baseline-binary-dependencies').stdout.decode()
     dependencies = {
         fields[1]: fields[2] for line in versions.splitlines() if len(fields := line.split()) >= 3
@@ -149,7 +150,7 @@ def save_performance_report(db, source, binaries):
         **source, 'host': performance_host(commands), 'docker_version': docker_version,
         'container': {'network': network, 'nano_cpus': int(cpu), 'memory_bytes': int(memory), 'pids': int(pids)},
         'image': json.loads((directory / 'image.json').read_text()),
-        'binary_sha256': {name: hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in binaries},
+        'binary_sha256': {name: hashlib.sha256((binary_dir / name).read_bytes()).hexdigest() for name in binaries},
         'dependencies': dependencies,
     }
     context = directory / 'performance-context.json'
@@ -165,25 +166,21 @@ def save_performance_report(db, source, binaries):
     print(f'performance report sha256: {digest}', flush=True)
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('suite', choices=(*TESTS, *SDK_TESTS, 'native-sdk-bridge-integration'))
-    args = parser.parse_args()
-    directory = ROOT / 'build' / 'sync-http' / (args.suite + '-' + uuid.uuid4().hex)
-    commands = Commands(directory)
-    try:
-        native = args.suite == 'native-sdk-bridge-integration'
-        measuring = args.suite == 'performance-baseline'
+def run_suite(suite, commands):
+    with TemporaryDirectory(prefix='bin-', dir=commands.directory) as staging:
+        binary_dir = Path(staging)
+        native = suite == 'native-sdk-bridge-integration'
+        measuring = suite == 'performance-baseline'
         source = performance_source(commands) if measuring else None
         image, platform = image_identity(commands)
         env = os.environ.copy()
         env.update(CGO_ENABLED='0', GOOS='linux', GOARCH=platform.split('/')[1], GOTOOLCHAIN='local')
-        binary = directory / 'conversationsynchttp.test'
-        read_sync = args.suite.startswith('read-sync-')
-        read_suite = args.suite.startswith('read-')
-        account_sync = args.suite.startswith('conversation-account-')
-        sdk_bridge = SDK_TESTS.get(args.suite)
-        query_plan = args.suite.endswith('query-plan') or args.suite == 'message-event-check'
+        binary = binary_dir / 'conversationsynchttp.test'
+        read_sync = suite.startswith('read-sync-')
+        read_suite = suite.startswith('read-')
+        account_sync = suite.startswith('conversation-account-')
+        sdk_bridge = SDK_TESTS.get(suite)
+        query_plan = suite.endswith('query-plan') or suite == 'message-event-check'
         servers = ('newim-gateway', 'newim-server')
         if not measuring and (not read_suite or read_sync):
             servers += ('newim-sync-backfill',)
@@ -191,48 +188,58 @@ def main():
                          './tests/integration/conversationsynchttp'], env, 'sync-http-cross-compile')
         paths = (binary.name, *servers)
         if query_plan:
-            plan = directory / 'readsyncplan.test'
+            plan = binary_dir / 'readsyncplan.test'
             build(commands, ['go', 'test', '-c', '-tags=integration', '-o', str(plan),
                              './server/storage/conversationsync'], env, 'sync-query-plan-cross-compile')
             paths += (plan.name,)
         for name in servers:
-            build(commands, ['go', 'build', '-o', str(directory / name), './server/cmd/' + name],
+            build(commands, ['go', 'build', '-o', str(binary_dir / name), './server/cmd/' + name],
                   env, 'sync-http-' + name + '-build')
         with Database(commands, image, platform) as db:
-            head_suite = native or measuring or args.suite.startswith(('push-', 'reliability-')) or args.suite in (
+            head_suite = native or measuring or suite.startswith(('push-', 'reliability-')) or suite in (
                 'message-trace-check', 'sdk-observability-check'
             )
-            target = 22 if head_suite else 21 if args.suite.startswith('message-event-') else (
+            target = 22 if head_suite else 21 if suite.startswith('message-event-') else (
                 18 if account_sync or sdk_bridge else 17 if read_sync else 15 if read_suite else 14
             )
-            upgrades_visibility = args.suite == 'message-event-recovery'
+            upgrades_visibility = suite == 'message-event-recovery'
             db.sql(migration_sql(20 if upgrades_visibility else target))
             for name in paths:
-                commands.run(['docker', 'cp', str(directory / name), db.name + ':/tmp/' + name],
+                commands.run(['docker', 'cp', str(binary_dir / name), db.name + ':/tmp/' + name],
                              label='copy-owned-' + name)
             commands.run(['docker', 'exec', db.name, 'chmod', '0755', *('/tmp/' + name for name in paths)],
                          label='make-sync-http-executable')
             if native:
                 run_native_bridge(db)
             elif sdk_bridge:
-                label = 'conversation-account-sdk-bridge' if account_sync else args.suite + '-bridge'
+                label = 'conversation-account-sdk-bridge' if account_sync else suite + '-bridge'
                 run_sdk_bridge(db, sdk_bridge, label)
-            elif args.suite.endswith('recovery'):
-                run_test(db, TESTS[args.suite], 'prepare')
+            elif suite.endswith('recovery'):
+                run_test(db, TESTS[suite], 'prepare')
                 restart_database(db)
                 if upgrades_visibility:
                     db.sql(migration_sql(21))
-                run_test(db, TESTS[args.suite], 'restart')
+                run_test(db, TESTS[suite], 'restart')
             else:
-                run_test(db, TESTS[args.suite])
+                run_test(db, TESTS[suite])
                 if measuring:
-                    save_performance_report(db, source, paths)
+                    save_performance_report(db, source, binary_dir, paths)
                 if query_plan:
-                    if args.suite == 'message-event-check':
+                    if suite == 'message-event-check':
                         test = 'TestMessageVisibilityQueryPlan'
                     else:
                         test = 'TestAccountSettingsSourceQueryPlan' if account_sync else 'TestReadSyncQueryPlan'
                     run_test(db, test, 'plan', plan.name)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('suite', choices=(*TESTS, *SDK_TESTS, 'native-sdk-bridge-integration'))
+    args = parser.parse_args()
+    directory = ROOT / 'build' / 'sync-http' / (args.suite + '-' + uuid.uuid4().hex)
+    commands = Commands(directory)
+    try:
+        run_suite(args.suite, commands)
         print('TLS conversation sync suite passed; command records: ' + str(directory))
     except (Failure, OSError) as exc:
         print('TLS conversation sync suite failed: ' + str(exc) + '; command records: ' + str(directory))
