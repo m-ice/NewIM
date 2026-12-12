@@ -66,6 +66,8 @@ HTTP 动作给出请求方法、相对路径和原始正文字符串。WS 动作
 `ready` 表示当前会话的目录及订阅恢复条件已满足。`directory_changed` 与
 `messages_changed` 对应已提交的本地结果。用相应的列表入口取得 SQLite 视图。
 `conversations`、`messages` 与 `pending` 包含 `items` 和可选的 `next`。
+会话列表的 `limit` 是条数上限。为使事件不超过 1 MiB，SDK 可以提前结束一页，
+不会截断单条草稿。即使返回的条数小于 `limit`，也须依据 `next` 判断是否还有下一页。
 会话列表默认按会话标识分页。使用 `pinnedFirst: true` 时，先分页读取置顶会话，
 再读取普通会话，两组内均按会话标识排列。后续请求须使用同一排序方式并原样传入
 `next`。收到 `directory_changed` 后，从首屏开始重新读取。

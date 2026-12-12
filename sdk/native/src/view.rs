@@ -1,6 +1,28 @@
-use crate::{Result, SessionStore, Status, client::Client};
+use crate::{MAX_EVENT_BYTES, Result, SessionStore, Status, client::Client};
 use newim_sdk_core::store::*;
-use serde_json::json;
+use serde_json::{
+    json,
+    value::{RawValue, to_raw_value},
+};
+
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename = "conversations")]
+struct Conversations<'a> {
+    items: &'a [Box<RawValue>],
+    next: Option<&'a str>,
+}
+
+fn directory_cursor(conversation_id: String, pinned: bool, pinned_first: bool) -> String {
+    if pinned_first {
+        PinnedFirstCursor {
+            pinned,
+            conversation_id,
+        }
+        .encode()
+    } else {
+        conversation_id
+    }
+}
 
 fn sequence(value: &str) -> Result<i64> {
     let parsed = value.parse::<i64>().map_err(|_| Status::InvalidInput)?;
@@ -75,27 +97,61 @@ impl<S: SessionStore> Client<S> {
         } else {
             ConversationSyncQuery::Published { after, limit }
         };
-        let page = self.directory_snapshot(query)?;
+        let mut page = self.directory_snapshot(query)?;
         let mut items = Vec::with_capacity(page.items.len());
-        for item in page.items {
+        let mut next = None;
+        let mut item_bytes = 0;
+        let mut envelope = Vec::new();
+        let mut rows = page.items.into_iter().peekable();
+        while let Some(item) = rows.next() {
             let ConversationSyncChange::Upsert(summary) = item.change else {
                 return Err(Status::InternalFailure);
             };
+            let pinned = summary.settings.as_ref().is_some_and(|value| value.pinned);
             let settings = summary.settings.map(|value| {
                 json!({
                     "version":value.version.to_string(),"pinned":value.pinned,"muted":value.muted,
                     "draft":value.draft,"clearThroughSeq":value.clear_through_seq.to_string(),
                 })
             });
-            items.push(json!({
+            let entry = to_raw_value(&json!({
                 "conversationId":item.conversation_id,
                 "latestSeq":summary.latest_conversation_seq.to_string(),
                 "latestServerMsgId":summary.latest_server_msg_id,
                 "lastReadSeq":summary.last_read_seq.map(|seq| seq.to_string()),
                 "unreadCount":summary.unread.map(|unread| unread.count.to_string()),
                 "settings":settings,
-            }));
+            }))
+            .map_err(|_| Status::InternalFailure)?;
+
+            let cursor = if rows.peek().is_none() {
+                page.next.take()
+            } else {
+                Some(directory_cursor(item.conversation_id, pinned, pinned_first))
+            };
+            // Count the escaped draft and the cursor that would end this page.
+            envelope.clear();
+            serde_json::to_writer(
+                &mut envelope,
+                &Conversations {
+                    items: &[],
+                    next: cursor.as_deref(),
+                },
+            )
+            .map_err(|_| Status::InternalFailure)?;
+            item_bytes += entry.get().len() + usize::from(!items.is_empty());
+            if item_bytes + envelope.len() > MAX_EVENT_BYTES {
+                if items.is_empty() {
+                    return Err(Status::InternalFailure);
+                }
+                break;
+            }
+            items.push(entry);
+            next = cursor;
         }
-        self.emit(json!({"type":"conversations","items":items,"next":page.next}))
+        self.emit(Conversations {
+            items: &items,
+            next: next.as_deref(),
+        })
     }
 }

@@ -207,6 +207,46 @@ def committed_settings(driver, room=ROOM):
     return next(entry["settings"] for entry in entries if entry["conversationId"] == room)
 
 
+def exercise_draft_pages(driver, root):
+    # Fill only the disposable second device's local directory, after its last sync.
+    draft = "\x00" * 4096
+    rooms = {f"draft_{n:02}": bool(n % 2) for n in range(86)}
+    existing = driver.event("list_conversations", limit=64)[0]["items"]
+    with closing(sqlite3.connect(root / "active" / "store.db")) as store:
+        with store:
+            store.executemany("""
+                INSERT INTO conversation_sync_items
+                    (round, conversation_id, revision, latest_seq, settings_version,
+                     pinned, muted, draft, clear_through_seq, known_clear_through_seq)
+                SELECT published_round, ?, 1, 0, 1, ?, 0, ?, 0, 0 FROM conversation_sync_state
+            """, [(room, pinned, draft) for room, pinned in rooms.items()])
+
+        pinned = {row["conversationId"]: bool((row["settings"] or {}).get("pinned")) for row in existing}
+        pinned.update(rooms)
+        for pinned_first in (False, True):
+            expected = sorted(pinned, key=lambda room: (pinned_first and not pinned[room], room))
+            after = None
+            while expected:
+                page, = driver.event("list_conversations", limit=64, pinnedFirst=pinned_first, after=after)
+                items = page["items"]
+                if after is None:
+                    require(len(items) == 42, "expected 42 complete large drafts before the byte limit")
+                require(0 < len(items) <= 64 and [item["conversationId"] for item in items] == expected[:len(items)],
+                        "draft continuation lost or repeated a conversation")
+                require(all(item["settings"]["draft"] == draft for item in items if item["conversationId"] in rooms),
+                        "an escaped draft was truncated")
+                del expected[:len(items)]
+                after = page["next"]
+                require(bool(after) == bool(expected), "draft page continuation did not match remaining rows")
+
+        with store:
+            store.executemany("UPDATE conversation_sync_items SET draft='' WHERE conversation_id=?",
+                              [(room,) for room in rooms])
+        page, = driver.event("list_conversations", limit=64)
+        require(len(page["items"]) == 64 and page["next"], "short drafts should fill the requested page")
+    print("native escaped drafts paged in both directory orders")
+
+
 def exercise_shared_request_lifecycle(driver, settings):
     listing = friend_command(1, "list", limit=1)
     friends_http, = driver.step(listing)
@@ -313,6 +353,7 @@ def exercise_settings(primary, host, parent):
         other.clock += 1
         ready(other.event("network_available"), "second device refreshed after reopen")
         require(committed_settings(other)["draft"] == "", "reopened SQLite view reached the clear revision")
+        exercise_draft_pages(other, other_dir)
         other.event("network_lost")
         native.finish()
     ready(primary.event("network_available"), "first device refreshed after reconnect")
