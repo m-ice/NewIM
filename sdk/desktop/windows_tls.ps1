@@ -9,7 +9,9 @@ $install = Join-Path $directory 'root'
 $archive = Join-Path $directory 'alpine-minirootfs-3.24.4-x86_64.tar.gz'
 $mirror = 'https://dl-cdn.alpinelinux.org/alpine/v3.24'
 $digest = 'cdaa38cb8de3537967ee5b6c9b6cd00cc962da2b018e6eea48696bb274923012'
-$linux = @('--distribution', $distro, '--user', 'root', '--exec')
+# WSL --exec skips Alpine's login profile. apk and Docker's helpers need the sbin directories.
+$linuxPath = 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+$linux = @('--distribution', $distro, '--user', 'root', '--exec', '/usr/bin/env', $linuxPath)
 $stdout = Join-Path $directory 'dockerd.stdout'
 $stderr = Join-Path $directory 'dockerd.stderr'
 $importStarted = $false
