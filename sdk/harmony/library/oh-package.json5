@@ -1,0 +1,8 @@
+{
+  "name": "@newim/harmony",
+  "version": "0.1.0",
+  "main": "Index.ets",
+  "dependencies": {
+    "libnewim_harmony.so": "file:./src/main/cpp/types/libnewim_harmony"
+  }
+}

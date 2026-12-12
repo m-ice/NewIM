@@ -1,0 +1,26 @@
+{
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "deviceTypes": ["phone"],
+    "mainElement": "ReferenceAbility",
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:pages",
+    "requestPermissions": [
+      { "name": "ohos.permission.INTERNET" },
+      { "name": "ohos.permission.GET_NETWORK_INFO" }
+    ],
+    "abilities": [
+      {
+        "name": "ReferenceAbility",
+        "srcEntry": "./ets/ReferenceAbility.ets",
+        "startWindowIcon": "$media:app_icon",
+        "startWindowBackground": "$color:start_window",
+        "launchType": "singleton",
+        "exported": true,
+        "skills": [{ "actions": ["ohos.want.action.home"], "entities": ["entity.system.home"] }]
+      }
+    ]
+  }
+}
