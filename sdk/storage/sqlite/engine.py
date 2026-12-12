@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -125,12 +126,21 @@ def msvc_tools():
 
 
 def msvc_version(tool):
-    result = subprocess.run([str(tool), '/?'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, errors='replace', timeout=10)
+    librarian = tool.name.lower() == 'lib.exe'
+    args = [str(tool)] if librarian else [str(tool), '/?']
+    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            env=dict(os.environ, VSLANG='1033'), text=True, errors='replace', timeout=10)
     lines = result.stdout.splitlines()
-    if result.returncode or not lines:
-        raise RuntimeError(f'Could not identify {tool.name}')
-    return lines[0].strip()
+    if librarian:
+        # LIB prints its version and usage without input. The usage exit status
+        # does not determine whether its version banner is present.
+        for line in (line.strip() for line in lines):
+            if re.fullmatch(r'Microsoft (?:\(R\)|®) Library Manager Version \d+(?:\.\d+){2,3}', line):
+                return line
+    elif result.returncode == 0 and lines:
+        return lines[0].strip()
+    detail = result.stdout.strip()[:400] or 'no tool output'
+    raise RuntimeError(f'Could not identify {tool.name} (exit {result.returncode}): {detail}')
 
 
 def build():

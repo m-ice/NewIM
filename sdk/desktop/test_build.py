@@ -1,4 +1,5 @@
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 import unittest
@@ -6,6 +7,36 @@ from unittest.mock import patch
 
 import build
 import check
+
+
+class MSVCToolVersionTests(unittest.TestCase):
+    def setUp(self):
+        self.version = runpy.run_path(str(build.SQLITE / "engine.py"))["msvc_version"]
+
+    def test_librarian_usage_with_version_and_nonzero_exit(self):
+        banner = "Microsoft (R) Library Manager Version 14.52.37000.0"
+        result = subprocess.CompletedProcess(
+            ["lib.exe"], 1, stdout=f"\r\n{banner}\r\nusage: LIB [options] [files]\r\n",
+        )
+        with patch.object(subprocess, "run", return_value=result) as run:
+            self.assertEqual(self.version(Path("lib.exe")), banner)
+        self.assertEqual(run.call_args.args[0], ["lib.exe"])
+        self.assertEqual(run.call_args.kwargs["env"]["VSLANG"], "1033")
+
+    def test_librarian_requires_a_version_banner(self):
+        for output in ("", "usage: LIB [options] [files]", "Microsoft Library Manager Version unknown"):
+            with self.subTest(output=output):
+                result = subprocess.CompletedProcess(["lib.exe"], 0, stdout=output)
+                with patch.object(subprocess, "run", return_value=result):
+                    with self.assertRaisesRegex(RuntimeError, r"Could not identify lib\.exe \(exit 0\)"):
+                        self.version(Path("lib.exe"))
+
+    def test_compiler_requires_a_successful_probe(self):
+        result = subprocess.CompletedProcess(["cl.exe", "/?"], 2, stdout="Compiler banner")
+        with patch.object(subprocess, "run", return_value=result) as run:
+            with self.assertRaisesRegex(RuntimeError, r"Could not identify cl\.exe \(exit 2\)"):
+                self.version(Path("cl.exe"))
+        self.assertEqual(run.call_args.args[0], ["cl.exe", "/?"])
 
 
 class MatrixTests(unittest.TestCase):
