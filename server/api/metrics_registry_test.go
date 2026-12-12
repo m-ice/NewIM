@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -123,21 +124,53 @@ func TestSourceTimeoutOmitsGaugeAndDropsStorageUnavailable(t *testing.T) {
 	}
 }
 
-func TestBoundedSinkQueueFullIsNonBlocking(t *testing.T) {
+func acceptedSendSample() MetricSample {
+	return MetricSample{
+		Name:   MetricMessageLifecycleEvents,
+		Labels: map[string]string{"component": "send", "stage": "accepted", "result": "success"},
+		Value:  1,
+	}
+}
+
+func TestBoundedSinkDrainsOnClose(t *testing.T) {
 	registry := NewMetricsRegistry()
 	sink := NewBoundedMetricsSink(registry, 1)
-	defer sink.Close()
-	for i := 0; i < 4; i++ {
-		sink.Record(MetricSample{Name: MetricMessageLifecycleEvents, Labels: map[string]string{"component": "send", "stage": "accepted", "result": "success"}, Value: 1})
+	sink.Record(acceptedSendSample())
+	sink.Close()
+	if !sink.WaitForDrain(0) {
+		t.Fatal("queue still contains samples after close")
 	}
-	if !sink.WaitForDrain(250 * time.Millisecond) {
-		t.Fatal("sink did not drain")
+	samples := registry.Snapshot()
+	if len(samples) != 1 || samples[0].Name != MetricMessageLifecycleEvents || samples[0].Value != 1 {
+		t.Fatalf("unexpected metrics after close: %+v", samples)
 	}
-	var output bytes.Buffer
-	_ = writeMetricSamples(&output, registry.Snapshot())
-	if !strings.Contains(output.String(), `newim_observability_dropped_total{reason="queue_full"}`) {
-		t.Fatalf("queue overflow not counted: %s", output.String())
-	}
+}
+
+func TestBoundedSinkQueueFullIsNonBlocking(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Start the consumer after the burst so overflow cannot depend on scheduling.
+		sink := &BoundedMetricsSink{
+			registry: NewMetricsRegistry(),
+			queue:    make(chan MetricSample, 1),
+			done:     make(chan struct{}),
+		}
+		for range 4 {
+			sink.Record(acceptedSendSample())
+		}
+		go sink.run()
+		sink.Close()
+
+		var output bytes.Buffer
+		if err := writeMetricSamples(&output, sink.Registry().Snapshot()); err != nil {
+			t.Fatal(err)
+		}
+		const want = `newim_message_lifecycle_events_total{component="send",result="success",stage="accepted"} 1
+newim_observability_dropped_total{reason="queue_full"} 3
+`
+		if output.String() != want {
+			t.Fatalf("unexpected metrics after overflow:\n%s", output.String())
+		}
+	})
 }
 
 func TestObserverDispatcherConstantsRemainBounded(t *testing.T) {
