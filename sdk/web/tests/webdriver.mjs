@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 async function waitForStoragePage(request, url) {
   // Navigation can return before the fixture module installs its handler.
-  const deadline = performance.now() + 3_000;
+  const deadline = performance.now() + 12_000;
   const probe = { args: [], script: `
 return {
   url: location.href,

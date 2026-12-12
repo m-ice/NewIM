@@ -20,7 +20,8 @@ function pages(t, ...snapshots) {
       return Response.json({ value: null });
     }
     assert.equal(path, "/execute/sync");
-    const page = snapshots[Math.min(probes++, snapshots.length - 1)];
+    const snapshot = snapshots[Math.min(probes++, snapshots.length - 1)];
+    const page = typeof snapshot === "function" ? snapshot() : snapshot;
     const document = { readyState: page.readyState ?? "complete", documentElement: {
       dataset: { newimStorageReady: page.marker },
     } };
@@ -40,7 +41,15 @@ test("accepts a ready storage module on the expected page", async t => {
 });
 
 test("waits through navigation and delayed storage module initialization", async t => {
-  const open = pages(t, { url: "about:blank", marker: "true" }, { url, readyState: "loading" }, ready);
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  const open = pages(t, { url: "about:blank", marker: "true" }, () => {
+    clock = 4_000;
+    return { url, readyState: "loading" };
+  }, () => {
+    clock = 11_000;
+    return ready;
+  });
   assert.equal(await open(), 3);
 });
 
@@ -50,6 +59,11 @@ test("rejects a different page even when it has the ready marker", async t => {
 });
 
 test("times out with page diagnostics if the module marker is never true", { timeout: 5_000 }, async t => {
-  const open = pages(t, { url, marker: "false" });
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  const open = pages(t, () => {
+    clock = 12_000;
+    return { url, marker: "false" };
+  });
   await assert.rejects(open(), /storage test page did not load: .*webdriver; last probe .*"readyState":"complete","marker":"false"/);
 });
