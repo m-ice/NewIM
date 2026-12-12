@@ -60,10 +60,9 @@ func (r *Repository) ReserveGatewayHandshake(ctx context.Context, tokenID string
 			return false, err
 		}
 	}
-	inserted, err := tx.Exec(ctx, `INSERT INTO newim.im_gateway_handshakes (token_id, nonce_hash, expires_at)
-		VALUES ($1,$2,$3) ON CONFLICT (token_id, nonce_hash) DO NOTHING`, tokenID, nonceHash[:], expiry)
+	inserted, err := insertGatewayHandshake(ctx, tx, tokenID, nonceHash, expiry)
 	if err != nil {
-		return false, fixed(err)
+		return false, err
 	}
 	// Recheck after possible unique-key waiting, against the clock that
 	// authorizes pruning. A nonce deleted at expiry cannot be reserved again.
@@ -73,7 +72,66 @@ func (r *Repository) ReserveGatewayHandshake(ctx context.Context, tokenID string
 	if err = tx.Commit(ctx); err != nil {
 		return false, fixed(err)
 	}
-	return inserted.RowsAffected() == 1, nil
+	return inserted, nil
+}
+
+// BrowserGatewayTime uses the same clock as the transaction that consumes the grant.
+// BrowserGatewayTime 获取与凭据消费事务一致的数据库时间。
+func (r *Repository) BrowserGatewayTime(ctx context.Context) (time.Time, error) {
+	if ctx == nil || r == nil || r.pool == nil {
+		return time.Time{}, app.Fail(app.AuthStorageUnavailable)
+	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	var now time.Time
+	err := r.pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now)
+	return now, fixed(err)
+}
+
+// ReserveBrowserGatewayGrant consumes a browser grant under the verified session locks.
+// ReserveBrowserGatewayGrant 在已验证会话锁内原子消费浏览器凭据。
+func (r *Repository) ReserveBrowserGatewayGrant(ctx context.Context, bearer app.BearerSession, grantHash [32]byte, grantExpiry time.Time) (bool, error) {
+	if ctx == nil || grantExpiry.IsZero() {
+		return false, app.Fail(app.AuthInvalidInput)
+	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	tx, err := r.begin(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer rollback(tx)
+	expiry, err := LockVerifiedBearer(ctx, tx, bearer)
+	if err != nil {
+		return false, err
+	}
+	if grantExpiry.After(expiry) {
+		return false, app.Fail(app.AuthForbidden)
+	}
+	if err = CheckLockedBearerExpiry(ctx, tx, grantExpiry); err != nil {
+		return false, err
+	}
+	inserted, err := insertGatewayHandshake(ctx, tx, bearer.TokenID(), grantHash, grantExpiry)
+	if err != nil {
+		return false, err
+	}
+	// The unique-index insertion can wait after the session and token checks.
+	if err = CheckLockedBearerExpiry(ctx, tx, expiry); err != nil {
+		return false, err
+	}
+	if err = CheckLockedBearerExpiry(ctx, tx, grantExpiry); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return false, fixed(err)
+	}
+	return inserted, nil
+}
+
+func insertGatewayHandshake(ctx context.Context, tx pgx.Tx, tokenID string, hash [32]byte, expiry time.Time) (bool, error) {
+	result, err := tx.Exec(ctx, `INSERT INTO newim.im_gateway_handshakes (token_id, nonce_hash, expires_at)
+		VALUES ($1,$2,$3) ON CONFLICT (token_id, nonce_hash) DO NOTHING`, tokenID, hash[:], expiry)
+	return err == nil && result.RowsAffected() == 1, fixed(err)
 }
 
 // LockVerifiedBearer holds the admitted session and token until the caller's

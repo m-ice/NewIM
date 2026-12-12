@@ -22,6 +22,9 @@ type config struct {
 	allowLocalSocket     bool
 	drainTimeout         time.Duration
 	gateway              gateway.Config
+	browserOrigin        string
+	browserKeyFile       string
+	browserPreviousKey   string
 	profiles             *httpLimits
 	friends              *httpLimits
 	groups               *httpLimits
@@ -88,6 +91,22 @@ func readConfig(getenv func(string) string) (config, error) {
 		DeviceAttempts:   limit("NEWIM_GATEWAY_DEVICE_ATTEMPTS_PER_MINUTE", 12, 1, 4096),
 		SubscribeTimeout: time.Duration(limit("NEWIM_GATEWAY_SUBSCRIBE_TIMEOUT_MS", 3000, 100, 15000)) * time.Millisecond,
 		WriteTimeout:     time.Duration(limit("NEWIM_GATEWAY_WRITE_TIMEOUT_MS", 3000, 100, 5000)) * time.Millisecond,
+	}
+	cfg.browserOrigin = getenv("NEWIM_GATEWAY_BROWSER_ORIGIN")
+	cfg.browserKeyFile = getenv("NEWIM_GATEWAY_BROWSER_KEY_FILE")
+	cfg.browserPreviousKey = getenv("NEWIM_GATEWAY_BROWSER_PREVIOUS_KEY_FILE")
+	switch getenv("NEWIM_GATEWAY_BROWSER") {
+	case "", "0":
+		if cfg.browserOrigin != "" || cfg.browserKeyFile != "" || cfg.browserPreviousKey != "" {
+			return config{}, errConfig
+		}
+	case "1":
+		if cfg.browserOrigin == "" || !filepath.IsAbs(cfg.browserKeyFile) ||
+			(cfg.browserPreviousKey != "" && !filepath.IsAbs(cfg.browserPreviousKey)) {
+			return config{}, errConfig
+		}
+	default:
+		return config{}, errConfig
 	}
 	switch getenv("NEWIM_GATEWAY_PUSH_PRESENCE") {
 	case "", "0":

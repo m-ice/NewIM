@@ -18,6 +18,9 @@ func TestGatewayCheck(t *testing.T) {
 	t.Run("two-process-committed-ordering-and-drain", testCommittedOrdering)
 	t.Run("committed-device-eviction", testDeviceEviction)
 	t.Run("verified-heartbeat-persists-activity", testHeartbeatActivity)
+	t.Run("browser-grant-and-persisted-resume", testBrowserGrant)
+	t.Run("browser-grant-with-single-attempt-per-minute", testBrowserGrantAtMinimumLimit)
+	t.Run("browser-grant-expiry-during-reservation", testBrowserGrantExpiryWhileWaiting)
 }
 
 func testCommittedOrdering(t *testing.T) {

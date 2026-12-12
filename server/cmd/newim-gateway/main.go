@@ -65,6 +65,13 @@ func run(ctx context.Context, cfg config, logger *log.Logger) error {
 	if err != nil {
 		return errors.New("newim-gateway TLS configuration unavailable")
 	}
+	if cfg.browserOrigin != "" {
+		browser, err := gateway.LoadBrowserConfig(cfg.browserOrigin, cfg.browserKeyFile, cfg.browserPreviousKey)
+		if err != nil {
+			return err
+		}
+		cfg.gateway.Browser = browser
+	}
 	terminal := make(chan struct{})
 	guard := postgresidentity.NewGuard(func(error) { close(terminal) })
 	startup, cancelStartup := context.WithTimeout(ctx, 10*time.Second)

@@ -32,6 +32,31 @@
 | 1008 | `invalid_subscription` / `subscription_timeout` | 检查首帧内容及发送时机 |
 | 1011 | `temporarily_unavailable` | 退避后携带游标重连 |
 
-接收的订阅消息上限为 1024 字节，超过上限可收到 1009。慢连接、心跳超时或网络中断可能直接关闭传输。客户端仍从本地持久化游标恢复。浏览器接入的凭证交换由平台适配定义。
+接收的订阅消息上限为 1024 字节，超过上限可收到 1009。慢连接、心跳超时或网络中断可能直接关闭传输。客户端仍从本地持久化游标恢复。
 
 账号执行改密、退出全部设备或封禁后的 [会话撤销](../auth/account-revocation.md) 沿用 `session_revoked`，网关在会话复核时关闭连接。
+
+## 浏览器同源接入
+
+浏览器入口默认关闭。上线时设置 `NEWIM_GATEWAY_BROWSER=1`，并填写
+`NEWIM_GATEWAY_BROWSER_ORIGIN` 和 `NEWIM_GATEWAY_BROWSER_KEY_FILE`。
+Origin 使用 HTTPS 的标准序列形式，无路径或查询串。网关要求 `Host` 和单个
+`Origin` 与配置一致。同源反向代理需保留公开 Host，并通过 TLS 转发到网关。
+
+1. 页面向同源 `POST /api/v1/browser/gateway-grant` 提交原会话 Bearer。请求不含正文
+   或查询串。服务端验证会话与设备准入，返回 `201`、包含 `path` 的 JSON 和
+   `Set-Cookie`。
+2. 页面使用返回路径和 `newim.v1` 子协议打开同源 WebSocket。浏览器自动附带
+   Secure、HttpOnly、SameSite=Strict 的 host-only Cookie，路径只覆盖本次升级。
+3. 网关在会话锁内消费凭据，重新核实会话和临时凭据有效期。临时凭据最长 30 秒，
+   且在原会话令牌到期前失效。签发和消费使用 PostgreSQL 时钟。凭据缺失、到期
+   或会话已撤销返回 `401`；
+   同一签发凭据再次消费返回 `409`。签发独立计数，沿用现有 IP 与设备次数配置。
+   浏览器与原生升级共用 IP 和设备握手限额，连接计入同一网关的连接总上限。
+   重连需申请新的凭据，并从已持久化游标继续订阅。
+
+密钥文件是仅属主可读的 32 字节专用密钥，使用绝对路径。各网关实例使用同一套密钥。
+按原 Bearer 的敏感级别保护密钥。共用同一签发密钥的实例应在累计签发 `2^32` 次前完成轮换。
+轮换时先让所有实例通过 `NEWIM_GATEWAY_BROWSER_PREVIOUS_KEY_FILE` 接受新密钥，
+再切换签发密钥并暂留旧密钥。最后一次旧密钥签发的有效期结束后移除旧密钥。
+代理和日志不记录 Bearer、Cookie 或完整的浏览器升级路径。

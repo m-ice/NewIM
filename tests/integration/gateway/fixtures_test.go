@@ -45,6 +45,7 @@ type fixture struct {
 	ctx      context.Context
 	db       *pgx.Conn
 	auth     *auth.Service
+	repo     *authstore.Repository
 	certFile string
 	keyFile  string
 	roots    *x509.CertPool
@@ -76,7 +77,7 @@ func openFixture(t *testing.T) *fixture {
 	})
 	must(t, err)
 	certFile, keyFile, roots := makeCertificate(t)
-	return &fixture{t: t, ctx: ctx, db: db, auth: service, certFile: certFile, keyFile: keyFile, roots: roots}
+	return &fixture{t: t, ctx: ctx, db: db, auth: service, repo: repo, certFile: certFile, keyFile: keyFile, roots: roots}
 }
 
 func makeCertificate(t *testing.T) (string, string, *x509.CertPool) {

@@ -197,3 +197,46 @@ func TestMediaStorageConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestBrowserGatewayConfig(t *testing.T) {
+	root := t.TempDir()
+	const origin = "https://chat.example"
+	active := filepath.Join(root, "browser.key")
+	previous := filepath.Join(root, "browser-previous.key")
+	for _, tc := range []struct {
+		name, toggle, origin, key, previous string
+		invalid                             bool
+	}{
+		{name: "default off"},
+		{name: "enabled", toggle: "1", origin: origin, key: active},
+		{name: "rotation", toggle: "1", origin: origin, key: active, previous: previous},
+		{name: "requires origin", toggle: "1", key: active, invalid: true},
+		{name: "requires current key", toggle: "1", origin: origin, invalid: true},
+		{name: "off with keys", toggle: "0", origin: origin, key: active, invalid: true},
+		{name: "bad toggle", toggle: "true", invalid: true},
+		{name: "relative current key", toggle: "1", origin: origin, key: "browser.key", invalid: true},
+		{name: "relative previous key", toggle: "1", origin: origin, key: active, previous: "prev.key", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := map[string]string{
+				"NEWIM_GATEWAY_ADDR":                      "127.0.0.1:0",
+				"NEWIM_GATEWAY_TLS_CERT_FILE":             filepath.Join(root, "cert.pem"),
+				"NEWIM_GATEWAY_TLS_KEY_FILE":              filepath.Join(root, "key.pem"),
+				"NEWIM_AUTH_DSN":                          "postgresql://test@localhost/newim",
+				"NEWIM_AUTH_DEVICE_ADMISSION":             "1",
+				"NEWIM_GATEWAY_BROWSER":                   tc.toggle,
+				"NEWIM_GATEWAY_BROWSER_ORIGIN":            tc.origin,
+				"NEWIM_GATEWAY_BROWSER_KEY_FILE":          tc.key,
+				"NEWIM_GATEWAY_BROWSER_PREVIOUS_KEY_FILE": tc.previous,
+			}
+			cfg, err := readConfig(func(name string) string { return env[name] })
+			if (err != nil) != tc.invalid {
+				t.Fatalf("unexpected browser configuration status: %v", err)
+			}
+			if err == nil && (cfg.browserOrigin != tc.origin || cfg.browserKeyFile != tc.key ||
+				cfg.browserPreviousKey != tc.previous || cfg.gateway.Browser != nil) {
+				t.Fatal("browser key paths or startup state changed")
+			}
+		})
+	}
+}

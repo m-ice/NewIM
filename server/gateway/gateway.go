@@ -49,6 +49,7 @@ type subscriptionStore interface {
 }
 
 type Config struct {
+	Browser            *BrowserConfig
 	Metrics            api.MetricsSink
 	TrackSubscriptions bool
 	MaxConnections     int
@@ -62,25 +63,35 @@ type deviceKey struct {
 	user, device string
 }
 
+type attemptBudget struct {
+	addresses map[netip.Addr]int
+	devices   map[deviceKey]int
+}
+
+func newAttemptBudget() attemptBudget {
+	return attemptBudget{addresses: make(map[netip.Addr]int), devices: make(map[deviceKey]int)}
+}
+
 type socket struct {
 	conn net.Conn
 }
 
 type Gateway struct {
-	auth     SessionService
-	messages MessageReader
-	store    HandshakeStore
-	presence subscriptionStore
-	config   Config
-	active   atomic.Int64
+	auth         SessionService
+	messages     MessageReader
+	store        HandshakeStore
+	browserStore browserGrantStore
+	presence     subscriptionStore
+	config       Config
+	active       atomic.Int64
 
-	mu        sync.Mutex
-	window    time.Time
-	addresses map[netip.Addr]int
-	devices   map[deviceKey]int
-	sockets   map[*socket]struct{}
-	draining  chan struct{}
-	drained   chan struct{}
+	mu         sync.Mutex
+	window     time.Time
+	handshakes attemptBudget
+	grants     attemptBudget
+	sockets    map[*socket]struct{}
+	draining   chan struct{}
+	drained    chan struct{}
 }
 
 func New(auth SessionService, messages MessageReader, store HandshakeStore, config Config) (*Gateway, error) {
@@ -100,9 +111,19 @@ func New(auth SessionService, messages MessageReader, store HandshakeStore, conf
 			return nil, errors.New("gateway subscription storage required")
 		}
 	}
+	var browserStore browserGrantStore
+	var grants attemptBudget
+	if config.Browser != nil {
+		var ok bool
+		browserStore, ok = store.(browserGrantStore)
+		if !ok || len(config.Browser.keys) == 0 {
+			return nil, errBrowserConfig
+		}
+		grants = newAttemptBudget()
+	}
 	return &Gateway{
-		auth: auth, messages: messages, store: store, presence: presence, config: config,
-		addresses: make(map[netip.Addr]int), devices: make(map[deviceKey]int),
+		auth: auth, messages: messages, store: store, browserStore: browserStore, presence: presence, config: config,
+		handshakes: newAttemptBudget(), grants: grants,
 		sockets:  make(map[*socket]struct{}),
 		draining: make(chan struct{}), drained: make(chan struct{}),
 	}, nil
@@ -127,7 +148,7 @@ func (g *Gateway) enter(conn net.Conn, addr netip.Addr) (*socket, int) {
 		return nil, http.StatusServiceUnavailable
 	}
 	g.advanceWindow()
-	if !countAttempt(g.addresses, addr, g.config.IPAttempts) {
+	if !countAttempt(g.handshakes.addresses, addr, g.config.IPAttempts) {
 		return nil, http.StatusTooManyRequests
 	}
 	if conn == nil || len(g.sockets) >= g.config.MaxConnections {
@@ -138,17 +159,32 @@ func (g *Gateway) enter(conn net.Conn, addr netip.Addr) (*socket, int) {
 	return s, 0
 }
 
-func (g *Gateway) allowDevice(key deviceKey) bool {
+func (g *Gateway) allowGrant(addr netip.Addr) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.isDraining() {
+		return http.StatusServiceUnavailable
+	}
+	g.advanceWindow()
+	if !countAttempt(g.grants.addresses, addr, g.config.IPAttempts) {
+		return http.StatusTooManyRequests
+	}
+	return 0
+}
+
+func (g *Gateway) allowDevice(budget *attemptBudget, key deviceKey) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.advanceWindow()
-	return countAttempt(g.devices, key, g.config.DeviceAttempts)
+	return countAttempt(budget.devices, key, g.config.DeviceAttempts)
 }
 
 func (g *Gateway) advanceWindow() {
 	if newRateWindow(&g.window) {
-		clear(g.addresses)
-		clear(g.devices)
+		clear(g.handshakes.addresses)
+		clear(g.handshakes.devices)
+		clear(g.grants.addresses)
+		clear(g.grants.devices)
 	}
 }
 

@@ -19,10 +19,25 @@ import (
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.URL.EscapedPath() != Route {
-		reject(w, http.StatusNotFound)
+	path := r.URL.EscapedPath()
+	if path == Route {
+		g.serveUpgrade(w, r, "")
 		return
 	}
+	if g.config.Browser != nil {
+		if path == BrowserGrantRoute {
+			g.serveBrowserGrant(w, r)
+			return
+		}
+		if id, ok := browserGrantID(path); ok {
+			g.serveUpgrade(w, r, id)
+			return
+		}
+	}
+	reject(w, http.StatusNotFound)
+}
+
+func (g *Gateway) serveUpgrade(w http.ResponseWriter, r *http.Request, browserID string) {
 	started := time.Now()
 	outcome := "rejected"
 	defer func() {
@@ -35,7 +50,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, http.StatusMethodNotAllowed)
 		return
 	}
-	nonce, valid := validateUpgrade(r)
+	var nonce [32]byte
+	var valid bool
+	if browserID == "" {
+		nonce, valid = validateUpgrade(r)
+	} else if g.config.Browser.accepts(r) {
+		_, valid = validateWebsocketUpgrade(r)
+	}
 	addr, addrErr := netip.ParseAddrPort(r.RemoteAddr)
 	if !valid || addrErr != nil {
 		reject(w, http.StatusBadRequest)
@@ -51,7 +72,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer g.leave(entry)
 
 	ctx, cancel := context.WithTimeout(r.Context(), handshakeLimit)
-	rawToken, identity, status := g.authorizeUpgrade(ctx, r, nonce)
+	var rawToken string
+	var identity session.ConnectionIdentity
+	if browserID == "" {
+		rawToken, identity, status = g.authorizeUpgrade(ctx, r, nonce)
+	} else {
+		rawToken, identity, status = g.authorizeBrowserUpgrade(ctx, r, browserID)
+	}
 	cancel()
 	if status != 0 {
 		outcome = handshakeOutcome(status)
@@ -109,19 +136,9 @@ func (g *Gateway) authorizeUpgrade(ctx context.Context, r *http.Request, nonce [
 	if !ok {
 		return "", session.ConnectionIdentity{}, http.StatusUnauthorized
 	}
-	bearer, err := g.auth.AuthenticateBearer(ctx, rawToken)
-	if err != nil {
-		status, _ := bearerhttp.MapAuthenticationError(err)
+	bearer, identity, status := g.authorizeToken(ctx, rawToken)
+	if status != 0 {
 		return "", session.ConnectionIdentity{}, status
-	}
-	if !g.allowDevice(deviceKey{user: bearer.UserID(), device: bearer.DeviceID()}) {
-		return "", session.ConnectionIdentity{}, http.StatusTooManyRequests
-	}
-	identity, err := session.NewConnectionIdentity(
-		bearer.UserID(), bearer.DeviceID(), bearer.SessionID(), rand.Text(), bearer.TokenID(),
-	)
-	if err != nil {
-		return "", session.ConnectionIdentity{}, http.StatusServiceUnavailable
 	}
 	reserved, err := g.store.ReserveGatewayHandshake(ctx, bearer.TokenID(), nonce, time.Now(), bearer.ExpiresAt())
 	if err != nil {
@@ -134,11 +151,34 @@ func (g *Gateway) authorizeUpgrade(ctx context.Context, r *http.Request, nonce [
 	return rawToken, identity, 0
 }
 
+func (g *Gateway) authorizeToken(ctx context.Context, raw string) (session.BearerSession, session.ConnectionIdentity, int) {
+	bearer, status := g.authenticateDevice(ctx, raw, &g.handshakes)
+	if status != 0 {
+		return session.BearerSession{}, session.ConnectionIdentity{}, status
+	}
+	identity, err := session.NewConnectionIdentity(
+		bearer.UserID(), bearer.DeviceID(), bearer.SessionID(), rand.Text(), bearer.TokenID(),
+	)
+	if err != nil {
+		return session.BearerSession{}, session.ConnectionIdentity{}, http.StatusServiceUnavailable
+	}
+	return bearer, identity, 0
+}
+
 func validateUpgrade(r *http.Request) ([32]byte, bool) {
+	if len(r.Header.Values("Origin")) != 0 {
+		return [32]byte{}, false
+	}
+	return validateWebsocketUpgrade(r)
+}
+
+func emptyRequest(r *http.Request) bool {
+	return r.URL.RawQuery == "" && !r.URL.ForceQuery && r.ContentLength == 0 && len(r.TransferEncoding) == 0
+}
+
+func validateWebsocketUpgrade(r *http.Request) ([32]byte, bool) {
 	var hash [32]byte
-	if r.TLS == nil || r.ProtoMajor != 1 || r.ProtoMinor != 1 ||
-		r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
-		len(r.Header.Values("Origin")) != 0 ||
+	if r.TLS == nil || r.ProtoMajor != 1 || r.ProtoMinor != 1 || !emptyRequest(r) ||
 		!headerEquals(r.Header, "Sec-WebSocket-Protocol", Subprotocol) ||
 		!headerEquals(r.Header, "Sec-WebSocket-Version", "13") {
 		return hash, false
