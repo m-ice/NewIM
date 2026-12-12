@@ -32,9 +32,13 @@ def exercise_friend_sessions(host, tls, work):
     exercise_friend_cache(connect_friend)
 
 
-def run_session(host, work):
+def run_session(host, work, *, wsl_distro=None):
     fixture = work / "fixture"
-    commands = Commands(fixture)
+    if wsl_distro is None:
+        commands = Commands(fixture)
+    else:
+        from wsl_check import WSLCommands
+        commands = WSLCommands(fixture, wsl_distro)
     image, platform = image_identity(commands)
     env = dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH=platform.split("/")[1], GOTOOLCHAIN="local")
     test = "conversationsynchttp.test"
@@ -62,6 +66,8 @@ def run_session(host, work):
             go.extend(["-e", f"{key}=/tmp/{name}"])
         go.extend([db.name, "/tmp/" + test, "-test.run", "^TestSDKObservabilityBridge$",
                    "-test.count=1", "-test.timeout=120s"])
+        if wsl_distro is not None:
+            go = commands.docker_argv(go)
         with Pipe(go) as tls:
             exercise_friend_sessions(host, tls, work)
             with Pipe([str(host), "--relay", str(root), ACCOUNT]) as native:

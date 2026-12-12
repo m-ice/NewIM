@@ -45,6 +45,8 @@ python -B sdk/storage/sqlite/engine.py run cargo test -p newim-store-sqlite --lo
 `check.py session` 加跑隔离 PostgreSQL 和真实 TLS 网关，使用同一参考宿主检查
 WSS、服务端持久回执、断线补拉、双设备会话设置同步、待发恢复、注销、好友操作和好友缓存重开。
 TLS 测试沿用项目锁定的 Go 工具链和数据库镜像。每个目标均需在对应环境构建和执行验收。
+Windows 上可以显式传入 `check.py session --package <目录> --wsl-distro <发行版>`，
+使用该 WSL2 发行版内 Docker 的 Unix socket。参考宿主和 SQLite 仍在 Windows 上运行。
 
 | 目标 | 产物 |
 | --- | --- |
