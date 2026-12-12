@@ -1,0 +1,12 @@
+{
+  "extends": "./node_modules/@dcloudio/uni-uts-v1/lib/tsconfig/tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": "./src",
+    "allowJs": true,
+    "noEmit": true
+  },
+  "include": [
+    "./src/**/*",
+    "./node_modules/@dcloudio/uni-uts-v1/lib/tsconfig/shim-uni.d.ts"
+  ]
+}

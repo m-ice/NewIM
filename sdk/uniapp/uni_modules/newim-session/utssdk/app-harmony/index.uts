@@ -1,0 +1,28 @@
+import { SessionListener, CommandResult } from '../interface.uts'
+import { sessionHost } from './SessionHost.ets'
+
+/** Set trust and push for subsequent sessions / 配置后续会话的网关信任和推送。 */
+export function configureHarmony(trustedCaPath: string, pushKit: boolean): boolean {
+  return sessionHost.configure(trustedCaPath, pushKit)
+}
+
+@UTSJS.keepAlive
+export function openSession(origin: string, account: string, listener: SessionListener): string {
+  return sessionHost.open(UTSHarmony.getUIAbilityContext().filesDir, origin, account, listener)
+}
+
+export function invokeSession(session: string, method: string, json: string, result: CommandResult): void {
+  sessionHost.invoke(session, method, json, result)
+}
+
+export function provideCredential(session: string, request: string, bearer: string, expiresAtMs: string): boolean {
+  return sessionHost.answer(session, request, bearer, expiresAtMs)
+}
+
+export function rejectCredential(session: string, request: string): boolean {
+  return sessionHost.answer(session, request)
+}
+
+export function closeSession(session: string): boolean {
+  return sessionHost.close(session)
+}
