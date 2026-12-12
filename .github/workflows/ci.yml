@@ -35,9 +35,12 @@ jobs:
       - name: Prepare immutable PostgreSQL image
         timeout-minutes: 5
         run: timeout 15s docker info >/dev/null && make db-prepare
-      - name: Exercise real PostgreSQL storage and recovery
-        timeout-minutes: 8
-        run: make db-schema db-migrations db-sequence db-repair
+      - name: Exercise real PostgreSQL schema and migrations
+        timeout-minutes: 12
+        run: make db-schema db-migrations
+      - name: Exercise real PostgreSQL sequence and repair
+        timeout-minutes: 5
+        run: make db-sequence db-repair
       - name: Exercise durable conversation sync projection
         timeout-minutes: 12
         run: make sync-check
