@@ -71,7 +71,7 @@ const ISOLATED = 'harmony_isolated';
 const DEVICE_DRAFT = '鸿蒙草稿';
 const PEER_DRAFT = '另一设备的草稿';
 
-/** Device-only acceptance driven by the reference app's private fixture file. */
+/** Gateway acceptance driven by the reference app's private fixture file. */
 export class ReferenceGateway {
   private readonly path: string;
   private readonly report: GatewayReport;
@@ -155,16 +155,17 @@ export class ReferenceGateway {
   }
 
   private onReady(session: NewIMSession): void {
+    // Saving settings refreshes the directory and cancels requests on the old connection.
+    if (this.mode === 'live' && !this.report.phases.includes('settings_written')) {
+      if (!this.requestedSettings) {
+        this.requestedSettings = true;
+        session.getConversationSettings('1', this.initialRoom);
+      }
+      return;
+    }
     this.friends.ready(this.mode, session);
     switch (this.mode) {
       case 'live':
-        if (!this.report.phases.includes('settings_written')) {
-          if (!this.requestedSettings) {
-            this.requestedSettings = true;
-            session.getConversationSettings('1', this.initialRoom);
-          }
-          return;
-        }
         this.readyCount++;
         if (this.readyCount === 1) {
           this.record('ready');

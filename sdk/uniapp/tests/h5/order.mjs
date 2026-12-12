@@ -331,6 +331,32 @@ try {
   assert.equal(await view.call("close", renewing), true);
   console.log("PASS H5 online expiry clears the view before requesting new credentials");
   console.log("PASS H5 logout and close invalidate the public handle");
+
+  const cancelled = await view.evaluate(`(async () => {
+    const OriginalWorker = window.Worker;
+    let started;
+    const opening = new Promise(resolve => { started = resolve; });
+    let terminated = 0;
+    window.Worker = class {
+      postMessage(message) {
+        if (message.kind === "open") started();
+      }
+      terminate() { terminated++; }
+    };
+    try {
+      const api = window.newimH5;
+      const old = api.open("opening");
+      const queued = api.invoke(old, "syncFriends", { requestId: "pending", limit: 1 });
+      await opening;
+      const next = api.open("replacement");
+      api.close(next);
+      return [terminated, await queued, api.count(old)];
+    } finally {
+      window.Worker = OriginalWorker;
+    }
+  })()`);
+  assert.deepEqual(cancelled, [1, "closed", 0]);
+  console.log("PASS H5 account switch cancels the opening Worker and queued friend sync");
 } finally {
   try { await Promise.all([view?.close(), peer?.close()]); }
   finally { firefox?.close(); }

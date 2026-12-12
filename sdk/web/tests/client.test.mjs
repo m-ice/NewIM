@@ -5,7 +5,7 @@ import { openWebSession } from "../src/client.mjs";
 
 const directoryRead = { type: "list_conversations", limit: 1 };
 
-async function start(t) {
+function browser(t) {
   const events = new EventTarget();
   let worker;
   class FakeWorker {
@@ -39,14 +39,51 @@ async function start(t) {
       else delete globalThis[key];
     });
   }
-  const session = await openWebSession({ account: "fixture", credentials: () => null });
+  return { get worker() { return worker; }, emit: name => events.dispatchEvent(new Event(name)) };
+}
+
+async function start(t, signal) {
+  const fixture = browser(t);
+  const session = await openWebSession({ account: "fixture", credentials: () => null, signal });
   t.after(() => session.close());
-  return { session, worker, emit: name => events.dispatchEvent(new Event(name)) };
+  return { session, ...fixture };
 }
 
 function submittedTypes(worker) {
   return worker.submitted.map(({ event }) => event.type);
 }
+
+test("an already cancelled open does not start a Worker", async t => {
+  const fixture = browser(t);
+  await assert.rejects(openWebSession({ account: "fixture", credentials: () => null, signal: AbortSignal.abort() }),
+    { code: "STORE_CANCELLED" });
+  assert.equal(fixture.worker, undefined);
+});
+
+test("cancelling an open terminates its Worker before a late reply", async t => {
+  const fixture = browser(t);
+  const controller = new AbortController();
+  const opening = openWebSession({ account: "fixture", credentials: () => null, signal: controller.signal });
+  controller.abort();
+  assert.equal(fixture.worker.terminated, true);
+  await assert.rejects(opening, { code: "STORE_CANCELLED" });
+});
+
+test("the opening signal has no effect after the session is ready", async t => {
+  const controller = new AbortController();
+  const { worker } = await start(t, controller.signal);
+  controller.abort();
+  assert.equal(worker.terminated, false);
+});
+
+test("cancelling just after the Worker replies cannot return a closed session", async t => {
+  const fixture = browser(t);
+  const controller = new AbortController();
+  const opening = openWebSession({ account: "fixture", credentials: () => null, signal: controller.signal });
+  queueMicrotask(() => controller.abort());
+  await assert.rejects(opening, { code: "STORE_CANCELLED" });
+  assert.equal(fixture.worker.terminated, true);
+});
 
 test("automatic reconnect reaches the Worker while the public queue is full", async t => {
   const { session, worker, emit } = await start(t);

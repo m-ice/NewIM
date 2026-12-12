@@ -155,16 +155,23 @@ class WebSession extends EventTarget {
 }
 
 /// Open one account from the site's verified login and credential refresh path.
-export async function openWebSession({ account, credentials } = {}) {
+export async function openWebSession({ account, credentials, signal } = {}) {
   if (location.protocol !== "https:" || typeof account !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(account) ||
-      typeof credentials !== "function") {
+      typeof credentials !== "function" || (signal != null && !(signal instanceof AbortSignal))) {
     throw new StoreError("STORE_INVALID_INPUT");
   }
+  if (signal?.aborted) throw new StoreError("STORE_CANCELLED");
   const session = new WebSession(account, credentials);
+  const cancel = () => session.close();
   try {
-    return await session.initialize();
+    signal?.addEventListener("abort", cancel, { once: true });
+    await session.initialize();
+    if (signal?.aborted) throw new StoreError("STORE_CANCELLED");
+    return session;
   } catch (error) {
     session.close();
     throw error;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
   }
 }

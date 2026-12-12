@@ -359,10 +359,24 @@ def session_fixture():
     with gateway_fixture() as fixture:
         print(json.dumps({
             "origin": f"https://127.0.0.1:{fixture.host.port}", "pem": fixture.pem,
+            "room": ROOM, "otherRoom": OTHER_ROOM,
             "primary": fixture.credentials[PRIMARY], "secondary": fixture.credentials[SECONDARY],
-            "peer": fixture.credentials[PEER], "secondDevice": fixture.second_device,
+            "peer": fixture.credentials[PEER],
         }), flush=True)
-        sys.stdin.read(1)
+        for line in sys.stdin:
+            phase = line.strip()
+            if phase == "live":
+                fixture.check_device_friend()
+                fixture.check_device_draft()
+                fixture.check_device_commit()
+                fixture.send(ROOM, "harmony_received")
+            elif phase == "offline":
+                fixture.write_other_device_draft("1")
+                fixture.write_other_device_remark()
+                fixture.send(ROOM, "harmony_recovered")
+            else:
+                raise ValueError("unknown gateway test phase")
+            print(phase, flush=True)
 
 
 if __name__ == "__main__":

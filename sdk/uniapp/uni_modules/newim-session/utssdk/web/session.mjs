@@ -100,7 +100,7 @@ function invalidate(state) {
   current = null;
   state.listener = null;
   clearTimeout(state.openDeadline);
-  state.stopOpening();
+  state.opening.abort();
   finishCredential(state, state.credential, null);
   state.sdk?.close();
 }
@@ -133,7 +133,9 @@ async function initialize(state, origin, account) {
     const url = new URL(ENTRY, location.origin).href;
     const { openWebSession } = await import(/* @vite-ignore */ url);
     if (current !== state) return;
-    const sdk = await openWebSession({ account, credentials: detail => requestCredential(state, detail) });
+    const sdk = await openWebSession({
+      account, credentials: detail => requestCredential(state, detail), signal: state.opening.signal,
+    });
     if (current !== state) {
       sdk.close();
       return;
@@ -160,9 +162,10 @@ async function initialize(state, origin, account) {
 
 export function openSession(origin, account, listener) {
   if (current) invalidate(current);
-  const state = { id: String(++nextSession), listener, credential: null, sdk: null, queued: 0, loggedOut: false };
+  const opening = new AbortController();
+  const state = { id: String(++nextSession), listener, credential: null, sdk: null, queued: 0, loggedOut: false, opening };
   current = state;
-  const cancelled = new Promise(resolve => { state.stopOpening = resolve; });
+  const cancelled = new Promise(resolve => opening.signal.addEventListener("abort", resolve, { once: true }));
   state.openDeadline = setTimeout(() => {
     deliver(state, { type: "adapter_error", code: "store_unavailable" });
     invalidate(state);
