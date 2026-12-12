@@ -1,8 +1,8 @@
-name: Safari Web SDK storage
+name: Safari Web SDK
 
 on:
   push:
-    branches: ['codex/nim-desktop-sdk-release']
+    branches: ['codex/nim-desktop-sdk-release', 'codex/nim-safari-tls-release']
 
 permissions:
   contents: read
@@ -10,7 +10,7 @@ permissions:
 jobs:
   storage:
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       RUSTUP_TOOLCHAIN: '1.98.1-aarch64-apple-darwin'
     steps:
@@ -37,7 +37,7 @@ jobs:
         shell: bash
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown --no-self-update
-          cargo fetch --locked --manifest-path sdk/web/wasm/Cargo.toml --target wasm32-unknown-unknown
+          cargo fetch --locked --manifest-path sdk/web/wasm/Cargo.toml
           python3 -B sdk/storage/sqlite/engine.py prepare
           python3 -B sdk/web/build.py --package target/desktop-safari-web
           python3 -B - <<'PYTHON'
@@ -52,3 +52,47 @@ jobs:
           print('Packaged WASM:', manifest['files']['sdk/web/src/newim_web.wasm']['sha256'])
           PYTHON
           python3 -B sdk/web/check.py storage --safari
+      - if: github.ref == 'refs/heads/codex/nim-safari-tls-release'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.27.1'
+          check-latest: false
+          cache: false
+      - name: Build PostgreSQL 18.6 for the isolated gateway fixture
+        if: github.ref == 'refs/heads/codex/nim-safari-tls-release'
+        shell: bash
+        run: |
+          source_dir=$(mktemp -d "$RUNNER_TEMP/newim-postgres-source.XXXXXX")
+          cd "$source_dir"
+          archive=postgresql-18.6.tar.bz2
+          curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 \
+            --output "$archive" "https://ftp.postgresql.org/pub/source/v18.6/$archive"
+          printf '%s  %s\n' 555610c24d53e4316da5b7d3fc25c279d96856d5e0e23ee308c328c5fa881d9f "$archive" |
+            /usr/bin/shasum -a 256 --check
+          /usr/bin/tar -xjf "$archive"
+          cd postgresql-18.6
+          CC=/usr/bin/clang BISON=/usr/bin/bison FLEX=/usr/bin/flex ./configure \
+            --prefix="$RUNNER_TEMP/newim-postgresql" --without-icu --without-readline --without-zlib
+          /usr/bin/make -j "$(sysctl -n hw.ncpu)"
+          /usr/bin/make install
+      - name: Verify real Safari TLS and native desktop recovery
+        if: github.ref == 'refs/heads/codex/nim-safari-tls-release'
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          cargo fetch --locked
+          python3 -B sdk/desktop/build.py target/desktop-safari-host
+          python3 -B sdk/desktop/check.py matrix --package target/desktop-safari-host
+          python3 -B - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+
+          manifest = json.loads(Path('target/desktop-safari-host/manifest.json').read_text())
+          if manifest['source_commit'] != os.environ['GITHUB_SHA']:
+              raise SystemExit('Desktop SDK manifest does not identify the candidate commit')
+          PYTHON
+          python3 -B sdk/web/check.py gateway --safari \
+            --postgres-bin "$RUNNER_TEMP/newim-postgresql/bin" \
+            --desktop-host target/desktop-safari-host/bin/newim-native-host
