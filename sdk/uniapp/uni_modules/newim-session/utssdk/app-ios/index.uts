@@ -1,0 +1,22 @@
+import { SessionListener, CommandResult } from '../interface.uts'
+
+@UTSJS.keepAlive
+export function openSession(origin: string, account: string, listener: SessionListener): string {
+  return NewIMUniApp.open(origin, account, listener)
+}
+
+export function invokeSession(session: string, method: string, json: string, result: CommandResult): void {
+  NewIMUniApp.invoke(session, method, json, result)
+}
+
+export function provideCredential(session: string, request: string, bearer: string, expiresAtMs: string): boolean {
+  return NewIMUniApp.provideCredential(session, request, bearer, expiresAtMs)
+}
+
+export function rejectCredential(session: string, request: string): boolean {
+  return NewIMUniApp.rejectCredential(session, request)
+}
+
+export function closeSession(session: string): boolean {
+  return NewIMUniApp.close(session)
+}

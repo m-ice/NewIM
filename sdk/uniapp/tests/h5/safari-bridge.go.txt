@@ -1,0 +1,72 @@
+	var safariMu sync.Mutex
+	var safariAgent, safariProtocol string
+	var safariResult []byte
+	mux.HandleFunc("GET SAFARI_PATH/bootstrap", func(w http.ResponseWriter, r *http.Request) {
+		safariMu.Lock()
+		defer safariMu.Unlock()
+		agent := r.UserAgent()
+		if safariAgent != "" || r.Header.Get("Sec-Fetch-Site") != "same-origin" ||
+			!strings.Contains(agent, "(iPhone;") || !strings.Contains(agent, "Version/") ||
+			!strings.Contains(agent, "Safari/") || strings.Contains(agent, "CriOS") {
+			http.NotFound(w, r)
+			return
+		}
+		safariAgent, safariProtocol = agent, r.Proto
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		credential := func(account, token string, expiry int64) map[string]any {
+			return map[string]any{"account": account, "bearer": token, "expiresAtMs": expiry}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"room": room,
+			"pagingRoom": pagingRoom,
+			"sender": credential(senderID, sender.Token.RawToken(), sender.Token.ExpiresAt().UnixMilli()),
+			"receiver": credential(receiverID, receiver.Token.RawToken(), receiver.Token.ExpiresAt().UnixMilli()),
+			"gatewayRestart": true,
+		})
+	})
+	mux.HandleFunc("POST SAFARI_PATH/result", func(w http.ResponseWriter, r *http.Request) {
+		safariMu.Lock()
+		defer safariMu.Unlock()
+		if r.Header.Get("Origin") != origin || safariAgent == "" || r.UserAgent() != safariAgent || safariResult != nil {
+			http.NotFound(w, r)
+			return
+		}
+		var report struct {
+			Secure bool `json:"secure"`
+			Origin string `json:"origin"`
+			Agent string `json:"agent"`
+			Checks []string `json:"checks"`
+			Error string `json:"error"`
+		}
+		decode := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decode.DisallowUnknownFields()
+		if err := decode.Decode(&report); err != nil || decode.Decode(new(struct{})) != io.EOF ||
+			!report.Secure || report.Origin != origin || report.Agent != safariAgent ||
+			len(report.Checks) > 24 || len(report.Error) > 160 || (len(report.Checks) == 0 && report.Error == "") {
+			http.Error(w, "invalid Safari test report", http.StatusBadRequest)
+			return
+		}
+		for _, token := range []string{sender.Token.RawToken(), receiver.Token.RawToken()} {
+			report.Error = strings.ReplaceAll(report.Error, token, "[redacted]")
+			for index, check := range report.Checks {
+				report.Checks[index] = strings.ReplaceAll(check, token, "[redacted]")
+			}
+		}
+		safariResult, _ = json.Marshal(map[string]any{
+			"agent": safariAgent, "http": safariProtocol, "secure": report.Secure,
+			"origin": report.Origin, "checks": report.Checks, "error": report.Error,
+		})
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET SAFARI_PATH/result", func(w http.ResponseWriter, _ *http.Request) {
+		safariMu.Lock()
+		defer safariMu.Unlock()
+		w.Header().Set("Cache-Control", "no-store")
+		if safariResult == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(safariResult)
+	})

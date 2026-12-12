@@ -1,0 +1,22 @@
+import type { SessionListener, CommandResult } from '../interface.uts'
+import * as webSession from './session.mjs'
+
+export function openSession(origin: string, account: string, listener: SessionListener): string {
+  return webSession.openSession(origin, account, listener)
+}
+
+export function invokeSession(session: string, method: string, json: string, result: CommandResult): void {
+  webSession.invokeSession(session, method, json, result)
+}
+
+export function provideCredential(session: string, request: string, bearer: string, expiresAtMs: string): boolean {
+  return webSession.provideCredential(session, request, bearer, expiresAtMs)
+}
+
+export function rejectCredential(session: string, request: string): boolean {
+  return webSession.rejectCredential(session, request)
+}
+
+export function closeSession(session: string): boolean {
+  return webSession.closeSession(session)
+}

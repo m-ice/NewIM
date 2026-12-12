@@ -1,0 +1,5 @@
+/** A session event carries its handle and the SDK's JSON / 会话事件携带句柄和 SDK 原始 JSON。 */
+export type SessionListener = (session: string, type: string, json: string) => void
+
+/** Empty code means the SDK accepted the operation / 空错误码表示 SDK 接受该操作。 */
+export type CommandResult = (code: string) => void

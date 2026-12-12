@@ -1,0 +1,7 @@
+{
+  "module": {
+    "name": "newim",
+    "type": "har",
+    "deviceTypes": ["phone"]
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "@newim/harmony": "./libs/newim.har"
+  }
+}

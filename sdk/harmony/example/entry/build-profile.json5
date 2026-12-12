@@ -1,0 +1,9 @@
+{
+  "apiType": "stageMode",
+  "buildOption": {
+    "sourceOption": {
+      "workers": ["./src/main/ets/workers/SdkWorker.ets"]
+    }
+  },
+  "targets": [{ "name": "default" }]
+}
