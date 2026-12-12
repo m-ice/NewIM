@@ -18,3 +18,18 @@
 各端公开 API 与 Flutter 示例在正式客户端基线上接入。共享 ABI 的应用端事件与示例见
 [原生 ABI](../../specs/sdk/native-abi.md)。服务端字段和幂等行为沿用
 [好友关系接口](../../specs/friend/relationships.md)。
+
+Android 与 iOS 通过 `friendRequest` 发送原生 ABI 好友命令中的 `request` JSON 对象。
+`syncFriends` 逐页提交好友视图，调用方在 `hasMore` 为真时继续同步。
+`listCachedFriends` 从已发布的修订读取好友或申请，读取多页时沿用返回的游标。
+命令提交与服务端结果分别完成。Android 从主线程监听器读取结果，iOS 从现有
+`events` 流读取，并用原请求标识关联结果。
+好友请求保留已验证 401 的有界错误正文。正文缺失、超限或无法解码时，仍由
+共享 SDK 恢复鉴权，写入结果未确认，读取暂不可用。
+
+Flutter 的 `friendRequest` 等待匹配账号会话、请求标识和操作的结果。
+`syncFriends` 返回提交进度，`listCachedFriends` 与 `listCachedFriendApplications`
+返回快照页及原生游标。修订始终使用十进制字符串。参考界面先读取本地已发布页，
+再续读服务端变更。分页遇到新修订时重新读首页，失败时保留当前已显示的页和续页位点。
+原生宿主在当前凭据到期、被拒绝或需要重新验证时通过 `authorization_pending` 通知 Flutter 清空当前好友视图。
+好友写入结果未确认时只同步列表，不重发写入。已确认写入与列表刷新状态分别显示。

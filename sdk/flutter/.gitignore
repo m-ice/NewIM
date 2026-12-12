@@ -1,0 +1,7 @@
+/.dart_tool/
+/.flutter-plugins-dependencies
+/build/
+/ios/FlutterFramework/
+/ios/newim_flutter/Artifacts/
+/ios/newim_flutter/Sources/NewIMIOS/
+/pubspec.lock

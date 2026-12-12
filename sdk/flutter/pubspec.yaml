@@ -1,0 +1,25 @@
+name: newim_flutter
+description: Flutter client for the NewIM native sessions.
+version: 0.1.0-dev
+publish_to: none
+
+environment:
+  sdk: '>=3.11.0 <4.0.0'
+  flutter: '>=3.41.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: io.newim.flutter
+        pluginClass: NewIMFlutterPlugin
+      ios:
+        pluginClass: NewIMFlutterPlugin
