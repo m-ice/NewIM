@@ -86,7 +86,7 @@ def check_relay(host, account):
     print("Desktop relay preserves command boundaries after invalid input")
 
 
-def check(suite, supplied, *, native=False):
+def check(suite, supplied, *, native=False, wsl_distro=None):
     if suite == "matrix":
         if supplied is not None:
             verify(supplied)
@@ -101,7 +101,7 @@ def check(suite, supplied, *, native=False):
         check_relay(host, work / "会话")
         if suite == "session":
             from tls_check import run_session
-            run_session(host, work)
+            run_session(host, work, wsl_distro=wsl_distro)
 
 
 def main():
@@ -109,11 +109,14 @@ def main():
     parser.add_argument("suite", choices=("matrix", "abi", "session"))
     parser.add_argument("--package", type=Path)
     parser.add_argument("--native", action="store_true", help="check only the native desktop matrix")
+    parser.add_argument("--wsl-distro", help="use this WSL distribution's Docker Unix socket for the session")
     args = parser.parse_args()
     if args.native and args.suite != "matrix":
         parser.error("--native is only available with matrix")
+    if args.wsl_distro is not None and args.suite != "session":
+        parser.error("--wsl-distro is only available with session")
     try:
-        check(args.suite, args.package, native=args.native)
+        check(args.suite, args.package, native=args.native, wsl_distro=args.wsl_distro)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, AssertionError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Desktop check failed: {error}\n")
 
