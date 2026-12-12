@@ -148,7 +148,10 @@ def main():
     browsers.add_argument("--safari", action="store_true", help="run the check with macOS Safari WebDriver")
     parser.add_argument("--geckodriver", type=Path)
     parser.add_argument("--desktop-host", type=Path, help="use the packaged desktop reference host in the gateway fixture")
+    parser.add_argument("--postgres-bin", type=Path, help="use an isolated native PostgreSQL 18.6 cluster for Safari gateway")
     args = parser.parse_args()
+    if args.postgres_bin is not None and (not args.safari or args.suite != "gateway"):
+        parser.error("--postgres-bin requires gateway --safari")
     if args.geckodriver and (not args.firefox or args.suite != "gateway"):
         parser.error("--geckodriver requires gateway --firefox")
     if args.desktop_host and args.suite != "gateway":
@@ -170,7 +173,8 @@ def main():
         from gateway_check import browser_gateway, firefox_gateway, safari_gateway
         desktop_host = args.desktop_host.resolve(strict=True) if args.desktop_host else None
         if args.safari:
-            safari_gateway(safaridriver, desktop_host=desktop_host)
+            postgres_bin = args.postgres_bin.resolve(strict=True) if args.postgres_bin is not None else None
+            safari_gateway(safaridriver, desktop_host=desktop_host, postgres_bin=postgres_bin)
         elif args.firefox:
             driver = args.geckodriver or shutil.which("geckodriver")
             if not driver:
@@ -178,8 +182,9 @@ def main():
             firefox_gateway(args.firefox.resolve(strict=True), Path(driver).resolve(strict=True), desktop_host=desktop_host)
         else:
             browser_gateway((args.chrome or find_chrome()).resolve(strict=True), desktop_host=desktop_host)
-        subprocess.run(["make", "gateway-check", "gateway-security", "gateway-recovery"],
-                       cwd=ROOT, check=True, timeout=240)
+        if args.postgres_bin is None:
+            subprocess.run(["make", "gateway-check", "gateway-security", "gateway-recovery"],
+                           cwd=ROOT, check=True, timeout=240)
 
 
 if __name__ == "__main__":
