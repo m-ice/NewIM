@@ -2,7 +2,7 @@ name: Windows desktop TLS session
 
 on:
   push:
-    branches: ['codex/nim-windows-tls-release']
+    branches: ['codex/nim-windows-tls-release', 'codex/nim-desktop-sdk-release']
 
 permissions:
   contents: read
