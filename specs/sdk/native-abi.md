@@ -29,6 +29,7 @@
 | `network_available`、`network_changed`、`network_lost`、`tick`、`resume`、`logout` | 无。宿主定时器和系统网络回调共同驱动 SDK。 |
 | `select_conversation`、`refresh_directory` | 选择操作的 `conversationId` 可为字符串或 null。刷新沿用当前选择。 |
 | `credentials` | `operation`、`account`、`expiresAtMs`、`verified`。由宿主为指定账号验证当前会话。Bearer 由宿主持有。 |
+| `credentials_rejected` | `operation` 为当前已接受的凭据动作标识。宿主收到同一凭据的已验证辅助请求 401 后设置 `verified`。SDK 使当前授权失效，持久推进鉴权世代，再按连接状态重新获取凭据。协议错误关闭后由宿主通过 `resume` 恢复。 |
 | `http` | `operation`、`status`、`verified`、`body`。正文是原始 UTF-8 文本字符串。`traceId` 可选，只接收来自同一已验证响应的单值诊断头。 |
 | `socket_opened`、`socket_subscribed` | 均含 `operation`。打开完成还包含 `verified` 与实际 `subprotocol`。 |
 | `frame`、`socket_closed` | 均含当前套接字 `operation`。帧包含 `body` 文本。关闭包含 `code` 与 `reason`，由共享协议分类。 |

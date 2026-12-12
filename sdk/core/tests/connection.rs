@@ -665,6 +665,35 @@ fn acknowledgments_can_survive_transport_loss_but_cannot_cross_auth_loss() {
 }
 
 #[test]
+fn credential_rejection_after_protocol_close_requires_host_resume() {
+    let mut connection = Connection::new(fence(1), 0).unwrap();
+    let ticket = online(&mut connection, NOW + 10_000);
+    assert_eq!(
+        event(
+            &mut connection,
+            Event::Failed {
+                ticket: &ticket,
+                failure: Failure::Protocol,
+            },
+            NOW + 1,
+        ),
+        vec![Effect::Cancel(ticket.clone())],
+    );
+    assert_eq!(connection.status(), Status::Closed);
+    assert!(
+        connection
+            .reject_session_credentials(&ticket.fence, AuthCause::Rejected, NOW + 2)
+            .is_empty()
+    );
+    assert!(event(&mut connection, Event::NetworkAvailable, NOW + 2).is_empty());
+    assert_eq!(connection.status(), Status::Closed);
+    assert!(matches!(
+        event(&mut connection, Event::Resume, NOW + 3).as_slice(),
+        [Effect::LoadDirectory(_)]
+    ));
+}
+
+#[test]
 fn send_rejection_invalidates_the_session_across_transport_changes() {
     for reconnect in [false, true] {
         let mut connection = Connection::new(fence(1), 0).unwrap();

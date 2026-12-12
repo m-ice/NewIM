@@ -112,6 +112,19 @@ class Driver:
         code, _ = self.http("peer", "/api/v1/messages", wire(client, text))
         require(code == 200, "commit a peer message over TLS")
 
+    def provide_credentials(self, operation):
+        tag, account, ttl = self.tls.request(f"NATIVE_CREDENTIAL\t{self.role}").split("\t", 2)
+        require(tag == "CREDENTIAL" and account == self.account and int(ttl) > 0,
+                "verified credential identity")
+        credentials = {"type": "credentials", "operation": operation,
+                       "account": account, "verified": True,
+                       "expiresAtMs": self.clock + int(ttl)}
+        require(not self.step({**credentials, "account": "another_account"}, status=1),
+                "wrong-account result changed native state")
+        require(not self.step({**credentials, "verified": False}, status=1),
+                "unverified credential result changed native state")
+        return self.step(credentials)
+
     def run(self, effects, *, hold_http=None):
         pending = deque(effects)
         observations = []
@@ -123,17 +136,7 @@ class Driver:
             operation = effect.get("operation")
             match kind:
                 case "credentials_required":
-                    tag, account, ttl = self.tls.request(f"NATIVE_CREDENTIAL\t{self.role}").split("\t", 2)
-                    require(tag == "CREDENTIAL" and account == self.account and int(ttl) > 0,
-                            "verified credential identity")
-                    credentials = {"type": "credentials", "operation": operation,
-                                   "account": account, "verified": True,
-                                   "expiresAtMs": self.clock + int(ttl)}
-                    require(not self.step({**credentials, "account": "another_account"}, status=1),
-                            "wrong-account result changed native state")
-                    require(not self.step({**credentials, "verified": False}, status=1),
-                            "unverified credential result changed native state")
-                    pending.extend(self.step(credentials))
+                    pending.extend(self.provide_credentials(operation))
                 case "http" if effect["path"] == hold_http:
                     observations.append(effect)
                 case "http":
@@ -494,6 +497,38 @@ def exercise_logout_during_history(driver, root):
     require(not driver.event("network_available"), "logout stays closed after the store recovers")
 
 
+def exercise_auxiliary_credential_rejection(driver, root):
+    effects = driver.step({"type": "resume"})
+    requests = [effect for effect in effects if effect["type"] == "credentials_required"]
+    require(len(requests) == 1, "request credentials for the resumed session")
+    operation = requests[0]["operation"]
+    pending = driver.provide_credentials(operation)
+    require(len(pending) == 1 and pending[0]["type"] == "http",
+            "hold the directory request after accepting credentials")
+    effects = driver.step({"type": "network_lost"})
+    require({"type": "cancel", "operation": pending[0]["operation"]} in effects,
+            "cancel the held request when transport goes offline")
+
+    rejection = {"type": "credentials_rejected", "operation": operation, "verified": True}
+    with closing(sqlite3.connect(root / "active" / "store.db")) as store:
+        generation, = store.execute("SELECT generation FROM store_metadata WHERE id=1").fetchone()
+        require(not driver.step({**rejection, "verified": False}, status=1),
+                "ignore an unverified rejection while offline")
+        require(not driver.step(rejection), "defer credential acquisition while offline")
+        current, = store.execute("SELECT generation FROM store_metadata WHERE id=1").fetchone()
+        require(current == generation + 1, "persist only the verified credential rejection")
+
+    effects = driver.step({"type": "network_available"})
+    requests = [effect for effect in effects if effect["type"] == "credentials_required"]
+    require(len(requests) == 1 and requests[0]["cause"] == "rejected" and
+            requests[0]["operation"] != operation, "reconnect with new credentials")
+    pending = driver.provide_credentials(requests[0]["operation"])
+    require(len(pending) == 1 and pending[0]["type"] == "http",
+            "accept the replacement credentials before replaying the old rejection")
+    require(not driver.step(rejection, status=1), "ignore a rejection from the previous auth generation")
+    driver.event("logout")
+
+
 def main():
     require(len(sys.argv) == 2 and re.fullmatch(r"newim-db-[0-9a-f]{32}", sys.argv[1]),
             "run through the owned TLS fixture")
@@ -528,6 +563,7 @@ def main():
                 exercise(driver)
                 exercise_authentication_recovery(driver, root)
                 exercise_logout_during_history(driver, root)
+                exercise_auxiliary_credential_rejection(driver, root)
                 native.finish()
             tls.finish(expect_pass=True)
     print("native C ABI, SQLite and TLS recovery passed")

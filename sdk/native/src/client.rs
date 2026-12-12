@@ -111,6 +111,10 @@ enum HostEvent {
         verified: bool,
         expires_at_ms: u64,
     },
+    CredentialsRejected {
+        operation: String,
+        verified: bool,
+    },
     Http {
         operation: String,
         status: u16,
@@ -220,6 +224,7 @@ pub(crate) struct Client {
     pub(crate) friend_bootstrap: Option<FriendBootstrap>,
     random: u64,
     auth_expires_at: Option<u64>,
+    credential_operation: Option<u64>,
     next_store_operation: u64,
     output: VecDeque<Vec<u8>>,
     socket: Option<Socket>,
@@ -254,6 +259,7 @@ impl Client {
             friend_bootstrap: None,
             random: 0,
             auth_expires_at: None,
+            credential_operation: None,
             next_store_operation,
             output: VecDeque::new(),
             socket: None,
@@ -361,6 +367,7 @@ impl Client {
         let is_completion = matches!(
             &input.event,
             HostEvent::Http { .. }
+                | HostEvent::CredentialsRejected { .. }
                 | HostEvent::SocketOpened { .. }
                 | HostEvent::SocketSubscribed { .. }
                 | HostEvent::SocketClosed { .. }
@@ -500,13 +507,31 @@ impl Client {
                 let Some(Work::Credentials(ticket)) = self.requests.get(&op) else {
                     return Err(Status::InvalidInput);
                 };
+                if !self.connection.accepts(ticket) {
+                    return Err(Status::InvalidInput);
+                }
                 let ticket = ticket.clone();
                 self.requests.remove(&op);
                 self.auth_expires_at = (expires_at_ms > self.now_ms).then_some(expires_at_ms);
+                self.credential_operation = self.auth_expires_at.map(|_| op);
                 self.update(Event::Credentials {
                     ticket: &ticket,
                     expires_at_ms,
                 })
+            }
+            HostEvent::CredentialsRejected {
+                operation: token,
+                verified,
+            } => {
+                if !verified || self.credential_operation != Some(operation(&token)?) {
+                    return Err(Status::InvalidInput);
+                }
+                let effects = self.connection.reject_session_credentials(
+                    self.store.fence(),
+                    AuthCause::Rejected,
+                    self.now_ms,
+                );
+                self.effects(effects)
             }
             HostEvent::Http {
                 operation: token,
@@ -741,10 +766,12 @@ impl Client {
                     cleanup = self.cancel(&ticket).and(cleanup);
                 }
                 Effect::AdvanceFence(previous) => {
+                    self.credential_operation = None;
                     self.advance_pending = Some(previous);
                     self.advance()?;
                 }
                 Effect::Unavailable(_) => {
+                    self.credential_operation = None;
                     self.emit(json!({"type":"unavailable","code":"store_unavailable"}))?
                 }
                 Effect::Ready(_) => {

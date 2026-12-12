@@ -550,10 +550,13 @@ impl Connection {
     /// Authorize ACK reconciliation from the same auth session after a transport change.
     /// Check and commit in the host's serialized event loop.
     pub fn accepts_ack(&self, context: &SendContext, now_ms: u64) -> bool {
-        self.expires_at_ms.is_some_and(|expiry| now_ms < expiry)
+        self.has_current_credentials(&context.fence, now_ms) && context.validate().is_ok()
+    }
+
+    fn has_current_credentials(&self, fence: &Fence, now_ms: u64) -> bool {
+        fence == &self.fence
             && !matches!(self.phase, Phase::Closed | Phase::Faulted)
-            && context.fence == self.fence
-            && context.validate().is_ok()
+            && self.expires_at_ms.is_some_and(|expiry| now_ms < expiry)
     }
 
     /// Invalidate the authenticated session that issued a correlated send.
@@ -564,8 +567,22 @@ impl Connection {
         cause: AuthCause,
         now_ms: u64,
     ) -> Vec<Effect> {
-        let mut effects = Vec::new();
         if self.accepts_ack(context, now_ms) {
+            self.reject_session_credentials(&context.fence, cause, now_ms)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Apply a verified rejection from the current authenticated session, even after transport loss.
+    pub fn reject_session_credentials(
+        &mut self,
+        fence: &Fence,
+        cause: AuthCause,
+        now_ms: u64,
+    ) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if self.has_current_credentials(fence, now_ms) {
             self.advance_fence(Some(cause), &mut effects);
             self.metrics.connection_effects(&effects);
         }
