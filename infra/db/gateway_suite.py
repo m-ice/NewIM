@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import os
+from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 import uuid
 
@@ -58,17 +61,19 @@ def main():
         image, platform = image_identity(commands)
         env = os.environ.copy()
         env.update(CGO_ENABLED='0', GOOS='linux', GOARCH=platform.split('/')[1], GOTOOLCHAIN='local')
-        binary = directory / 'gateway.test'
-        gateway = directory / 'newim-gateway'
-        build(commands, ['go', 'test', '-c', '-tags=integration', '-o', str(binary),
-                         './tests/integration/gateway'], env, 'gateway-cross-compile')
-        build(commands, ['go', 'build', '-o', str(gateway), './server/cmd/newim-gateway'],
-              env, 'gateway-server-build')
-        with Database(commands, image, platform) as db:
-            db.sql(migration_sql())
-            for path in (binary, gateway):
-                commands.run(['docker', 'cp', str(path), db.name + ':/tmp/' + path.name],
-                             label='copy-owned-' + path.name)
+        with ExitStack() as stack:
+            with TemporaryDirectory(prefix='bin-', dir=directory) as staging:
+                binary = Path(staging) / 'gateway.test'
+                gateway = Path(staging) / 'newim-gateway'
+                build(commands, ['go', 'test', '-c', '-tags=integration', '-o', str(binary),
+                                 './tests/integration/gateway'], env, 'gateway-cross-compile')
+                build(commands, ['go', 'build', '-o', str(gateway), './server/cmd/newim-gateway'],
+                      env, 'gateway-server-build')
+                db = stack.enter_context(Database(commands, image, platform))
+                db.sql(migration_sql())
+                for path in (binary, gateway):
+                    commands.run(['docker', 'cp', str(path), db.name + ':/tmp/' + path.name],
+                                 label='copy-owned-' + path.name)
             commands.run(['docker', 'exec', db.name, 'chmod', '0755',
                           '/tmp/gateway.test', '/tmp/newim-gateway'], label='make-gateway-executable')
             if args.suite == 'recovery':
