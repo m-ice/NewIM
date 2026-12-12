@@ -45,6 +45,7 @@ type fixture struct {
 	t        *testing.T
 	ctx      context.Context
 	db       *pgx.Conn
+	dsn      string
 	auth     *auth.Service
 	repo     *authstore.Repository
 	certFile string
@@ -58,9 +59,14 @@ func (authObserver) Observe(auth.Observation) {}
 
 func openFixture(t *testing.T) *fixture {
 	t.Helper()
+	return openFixtureWithDSN(t, gatewayDSN)
+}
+
+func openFixtureWithDSN(t *testing.T, dsn string) *fixture {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	t.Cleanup(cancel)
-	db, err := pgx.Connect(ctx, gatewayDSN)
+	db, err := pgx.Connect(ctx, dsn)
 	must(t, err)
 	t.Cleanup(func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -68,7 +74,7 @@ func openFixture(t *testing.T) *fixture {
 		_ = db.Close(closeCtx)
 	})
 	repo, err := authstore.Open(ctx, authstore.Config{
-		DSN: gatewayDSN, AllowLocalSocket: true, AdmissionRequired: true,
+		DSN: dsn, AllowLocalSocket: true, AdmissionRequired: true,
 		MaxConnections: 3, ApplicationName: "newim-gateway-fixture",
 	})
 	must(t, err)
@@ -78,7 +84,7 @@ func openFixture(t *testing.T) *fixture {
 	})
 	must(t, err)
 	certFile, keyFile, roots := makeCertificate(t)
-	return &fixture{t: t, ctx: ctx, db: db, auth: service, repo: repo, certFile: certFile, keyFile: keyFile, roots: roots}
+	return &fixture{t: t, ctx: ctx, db: db, dsn: dsn, auth: service, repo: repo, certFile: certFile, keyFile: keyFile, roots: roots}
 }
 
 func makeCertificate(t *testing.T) (string, string, *x509.CertPool) {
@@ -187,7 +193,7 @@ func (f *fixture) gateway(settings map[string]string) *gatewayProcess {
 	process := &gatewayProcess{command: exec.Command(path), done: make(chan struct{})}
 	process.command.Env = append(os.Environ(),
 		"NEWIM_GATEWAY_ADDR=127.0.0.1:0", "NEWIM_GATEWAY_TLS_CERT_FILE="+f.certFile,
-		"NEWIM_GATEWAY_TLS_KEY_FILE="+f.keyFile, "NEWIM_AUTH_DSN="+gatewayDSN,
+		"NEWIM_GATEWAY_TLS_KEY_FILE="+f.keyFile, "NEWIM_AUTH_DSN="+f.dsn,
 		"NEWIM_AUTH_ALLOW_LOCAL_SOCKET=1", "NEWIM_AUTH_DEVICE_ADMISSION=1")
 	for key, value := range settings {
 		process.command.Env = append(process.command.Env, key+"="+value)

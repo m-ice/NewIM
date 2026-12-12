@@ -105,4 +105,8 @@ Safari 存储和网关检查使用 macOS 的 `safaridriver`。测试机需已在
 存储检查关闭并重开测试标签，验证已提交的 IndexedDB 和 WASM SQLite 会话恢复。
 浏览器进程重启和实际配额拒绝由 Chromium、Firefox 的存储检查覆盖。
 Safari 网关检查在独立自动化会话中访问回环 TLS 夹具。
+托管 macOS 可使用 `gateway --safari --postgres-bin /path/to/postgresql/bin`。
+入口要求 PostgreSQL 18.6，使用临时私有 Unix 套接字应用项目迁移，再运行同一
+浏览器网关用例。传入 `--desktop-host` 同时验证桌面客户端。完整的 Docker 网关检查、
+安全与恢复套件由默认入口执行。
 [Safari WebDriver 设置](https://developer.apple.com/documentation/safari-developer-tools/macos-enabling-webdriver)

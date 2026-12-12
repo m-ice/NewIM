@@ -51,7 +51,7 @@ func TestBrowserSDKFixture(t *testing.T) {
 	if !filepath.IsAbs(assets) {
 		t.Fatal("absolute browser fixture asset directory required")
 	}
-	f := openFixture(t)
+	f := openFixtureWithDSN(t, browserFixtureDSN(t))
 	const senderID, room = "web_fixture_sender", "web_fixture_room"
 	nativeAccount := os.Getenv("NEWIM_WEB_FIXTURE_NATIVE_ACCOUNT")
 	receiverID := "web_fixture_receiver"
@@ -59,7 +59,7 @@ func TestBrowserSDKFixture(t *testing.T) {
 		receiverID = nativeAccount
 	}
 	users, err := userstore.Open(f.ctx, userstore.Config{
-		DSN: gatewayDSN, AllowLocalSocket: true, ProjectConversations: true, ProjectReadState: true,
+		DSN: f.dsn, AllowLocalSocket: true, ProjectConversations: true, ProjectReadState: true,
 	})
 	must(t, err)
 	t.Cleanup(users.Close)
@@ -273,6 +273,32 @@ func TestBrowserSDKFixture(t *testing.T) {
 	if !input.Scan() || input.Text() != "QUIT" {
 		t.Fatal("browser fixture did not finish")
 	}
+}
+
+func browserFixtureDSN(t *testing.T) string {
+	t.Helper()
+	socket := os.Getenv("NEWIM_WEB_FIXTURE_PG_SOCKET")
+	if socket == "" {
+		return gatewayDSN
+	}
+	if !filepath.IsAbs(socket) || strings.Contains(socket, ",") {
+		t.Fatal("absolute browser fixture PostgreSQL socket directory required")
+	}
+	dir, err := os.Lstat(socket)
+	must(t, err)
+	if !dir.IsDir() || dir.Mode().Perm() != 0o700 {
+		t.Fatal("private browser fixture PostgreSQL socket directory required")
+	}
+	file, err := os.Lstat(filepath.Join(socket, ".s.PGSQL.5432"))
+	must(t, err)
+	if file.Mode()&os.ModeSocket == 0 || file.Mode().Perm() != 0o700 {
+		t.Fatal("private browser fixture PostgreSQL socket required")
+	}
+	dsn := url.URL{
+		Scheme: "postgresql", User: url.User("newim_test"), Path: "/newim_test",
+		RawQuery: url.Values{"host": {socket}, "port": {"5432"}, "sslmode": {"disable"}}.Encode(),
+	}
+	return dsn.String()
 }
 
 func sendCutoverGap(ctx context.Context, client *http.Client, address, bearer, room string) error {
