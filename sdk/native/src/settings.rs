@@ -1,8 +1,4 @@
-use crate::{
-    Result, Status,
-    client::{Client, Work},
-    codec,
-};
+use crate::{Result, SessionStore, Status, client::Work, codec};
 use newim_protocol::conversation_sync::{
     SettingsPatch, decode_error_code, decode_settings_reply, settings_path,
 };
@@ -42,7 +38,7 @@ fn settings_rejected(status: u16, code: &str) -> bool {
     )
 }
 
-impl Client {
+impl<S: SessionStore> crate::Session<S> {
     pub(crate) fn request_settings(
         &mut self,
         request: SettingsRequest,

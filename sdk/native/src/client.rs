@@ -1,5 +1,5 @@
 use crate::{
-    Result, Status, abi::MAX_EVENT_BYTES, codec, friend::PendingFriend,
+    MAX_EVENT_BYTES, Result, SessionStore, Status, codec, friend::PendingFriend,
     friend_sync::FriendBootstrap, history, id, outbound::SendFlight, settings::SettingsRequest,
 };
 use newim_protocol::conversation_sync::SettingsPatch;
@@ -13,13 +13,9 @@ use newim_sdk_core::{
     push,
     store::*,
 };
-use newim_store_sqlite::{Limits, SqliteStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, VecDeque},
-    path::Path,
-};
+use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -213,14 +209,17 @@ struct Socket {
     conversation: Option<String>,
 }
 
-pub(crate) struct Client {
-    pub(crate) store: SqliteStore,
+/// SDK 会话和有序输出由宿主持有 / A host-owned SDK session and its ordered output.
+pub struct Client<S: SessionStore> {
+    pub(crate) store: S,
     pub(crate) connection: Connection,
     pub(crate) requests: BTreeMap<u64, Work>,
     pub(crate) selected: Option<String>,
     pub(crate) last_context: Option<SendContext>,
     pub(crate) sending: Option<SendFlight>,
     pub(crate) now_ms: u64,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) monotonic_millis: Option<fn() -> f64>,
     pub(crate) friend_bootstrap: Option<FriendBootstrap>,
     random: u64,
     auth_expires_at: Option<u64>,
@@ -239,15 +238,15 @@ fn operation(value: &str) -> Result<u64> {
     Ok(id)
 }
 
-impl Client {
-    pub(crate) fn open(root: &Path, account: &str) -> Result<Self> {
-        let store = SqliteStore::open(root, account, Limits::default())?;
+impl<S: SessionStore> Client<S> {
+    /// 从已打开的存储恢复操作序号 / Resume operation numbering from an open store.
+    pub fn new(store: S) -> Result<Self> {
         let next_store_operation = store
             .last_operation_id()?
             .checked_add(1)
             .filter(|id| *id <= i64::MAX as u64)
             .ok_or(Status::StoreUnavailable)?;
-        let connection = Connection::new(store.fence().clone(), 0)?;
+        let connection = Connection::new(store.current_fence().clone(), 0)?;
         Ok(Self {
             store,
             connection,
@@ -256,6 +255,8 @@ impl Client {
             last_context: None,
             sending: None,
             now_ms: 0,
+            #[cfg(target_arch = "wasm32")]
+            monotonic_millis: None,
             friend_bootstrap: None,
             random: 0,
             auth_expires_at: None,
@@ -267,11 +268,25 @@ impl Client {
         })
     }
 
-    pub(crate) fn peek(&self) -> Option<&[u8]> {
+    /// 查看下一条输出而不移除 / Inspect the next output without consuming it.
+    pub fn peek(&self) -> Option<&[u8]> {
         self.output.front().map(Vec::as_slice)
     }
 
-    pub(crate) fn pop(&mut self) {
+    /// 持久化宿主可以读取当前存储视图 / Read the current store view for host persistence.
+    #[cfg(target_arch = "wasm32")]
+    pub fn store_view(&mut self) -> &mut S {
+        &mut self.store
+    }
+
+    /// 设置宿主的单调时钟 / Set the host's monotonic clock for operation timing.
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_monotonic_clock(&mut self, millis: fn() -> f64) {
+        self.monotonic_millis = Some(millis);
+    }
+
+    /// 移除已交付的输出 / Consume the delivered output.
+    pub fn pop(&mut self) {
         self.output.pop_front();
     }
 
@@ -299,7 +314,7 @@ impl Client {
 
     pub(crate) fn execute(&mut self, action: Action) -> Result<Completion> {
         let request = Request {
-            fence: self.store.fence().clone(),
+            fence: self.store.current_fence().clone(),
             operation_id: self.next_store_id()?,
             action,
         };
@@ -330,7 +345,7 @@ impl Client {
     pub(crate) fn start_http_request(
         &mut self,
         work: Work,
-        method: &'static str,
+        method: &str,
         path: &str,
         body: String,
     ) -> Result<()> {
@@ -343,7 +358,11 @@ impl Client {
         Ok(())
     }
 
-    pub(crate) fn submit(&mut self, bytes: &[u8]) -> Result<()> {
+    /// 提交一个宿主事件，先读取上轮输出 / Submit one host event after draining prior output.
+    pub fn submit(&mut self, bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() || bytes.len() > MAX_EVENT_BYTES {
+            return Err(Status::InvalidInput);
+        }
         if !self.output.is_empty() {
             return Err(Status::Busy);
         }
@@ -498,7 +517,7 @@ impl Client {
                 expires_at_ms,
             } => {
                 if !verified
-                    || self.store.fence().account != account
+                    || self.store.current_fence().account != account
                     || expires_at_ms > i64::MAX as u64
                 {
                     return Err(Status::InvalidInput);
@@ -527,7 +546,7 @@ impl Client {
                     return Err(Status::InvalidInput);
                 }
                 let effects = self.connection.reject_session_credentials(
-                    self.store.fence(),
+                    self.store.current_fence(),
                     AuthCause::Rejected,
                     self.now_ms,
                 );
@@ -857,7 +876,7 @@ impl Client {
 
     fn load_directory(&mut self, ticket: Ticket, purpose: DirectoryPurpose) -> Result<()> {
         let current = self.directory_snapshot(ConversationSyncQuery::State)?;
-        let flight = InFlightPage::new(self.store.fence(), &current);
+        let flight = InFlightPage::new(self.store.current_fence(), &current);
         let request = codec::directory_request(&flight)?;
         let body = codec::utf8(request.encode().map_err(|_| Status::InternalFailure)?)?;
         self.start_http(
@@ -908,8 +927,12 @@ impl Client {
                 .is_ok_and(|code| code == "SYNC_CURSOR_EXPIRED")
         {
             let current = self.directory_snapshot(ConversationSyncQuery::State)?;
-            let action =
-                flight.restart(self.store.fence(), &current, status, "SYNC_CURSOR_EXPIRED")?;
+            let action = flight.restart(
+                self.store.current_fence(),
+                &current,
+                status,
+                "SYNC_CURSOR_EXPIRED",
+            )?;
             self.commit(action)?;
             self.requests.remove(&op);
             return self.load_directory(ticket, purpose);
@@ -928,7 +951,7 @@ impl Client {
         };
         let more = page.has_more;
         let snapshot = self.directory_snapshot(flight.snapshot_query(&page)?)?;
-        let action = flight.apply(self.store.fence(), &snapshot, &page)?;
+        let action = flight.apply(self.store.current_fence(), &snapshot, &page)?;
         self.commit(action)?;
         self.requests.remove(&op);
         if more {

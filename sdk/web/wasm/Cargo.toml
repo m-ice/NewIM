@@ -1,0 +1,30 @@
+[package]
+name = "newim-sdk-web"
+version = "0.1.0-dev"
+edition = "2024"
+rust-version = "1.98.1"
+publish = false
+
+[workspace]
+members = ["sqlite"]
+resolver = "3"
+
+[lib]
+name = "newim_web"
+crate-type = ["cdylib"]
+
+[workspace.dependencies]
+newim-sdk-core = { path = "../../core" }
+sqlite-wasm-rs = { version = "=0.6.3", default-features = false }
+
+[dependencies]
+newim-sdk-core.workspace = true
+newim-sdk-native = { path = "../../native", default-features = false }
+newim-web-sqlite = { path = "sqlite" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.151", features = ["raw_value"] }
+sqlite-wasm-rs.workspace = true
+
+[profile.release]
+panic = "abort"
+strip = "debuginfo"

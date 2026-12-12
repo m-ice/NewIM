@@ -1,19 +1,31 @@
-//! 原生 SQLite 本地存储 / Native SQLite store with explicit durability boundaries.
+//! SQLite 本地存储 / SQLite store with explicit durability boundaries.
 #![forbid(unsafe_code)]
+#[cfg(target_arch = "wasm32")]
+mod browser;
+#[cfg(target_arch = "wasm32")]
+pub use browser::BROWSER_SNAPSHOT_BYTES;
 mod conversation_sync;
+#[cfg(not(target_arch = "wasm32"))]
 mod deadline;
+#[cfg(not(target_arch = "wasm32"))]
 mod files;
 mod friend_cache;
+#[cfg(not(target_arch = "wasm32"))]
 mod initialization;
 mod message_sync;
 mod migrations;
 mod operations;
+#[cfg(not(target_arch = "wasm32"))]
 mod recovery;
 mod visibility;
+#[cfg(not(target_arch = "wasm32"))]
 pub use recovery::{RecoveryReport, quarantine, rebuild, salvage_pending};
 
 use newim_sdk_core::store::*;
-use rusqlite::{Connection, ErrorCode, OpenFlags};
+#[cfg(not(target_arch = "wasm32"))]
+use rusqlite::OpenFlags;
+use rusqlite::{Connection, ErrorCode};
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -38,11 +50,13 @@ impl Default for Limits {
 
 pub struct SqliteStore {
     conn: Connection,
+    #[cfg(not(target_arch = "wasm32"))]
     root: PathBuf,
     fence: Fence,
     limits: Limits,
     completion: Option<Completion>,
     requires_reopen: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     _lock: files::RootLock,
 }
 
@@ -68,7 +82,11 @@ pub fn verify_engine() -> Result<(), StoreError> {
     }
     for option in [
         "OMIT_LOAD_EXTENSION",
-        "THREADSAFE=1",
+        if cfg!(target_arch = "wasm32") {
+            "THREADSAFE=0"
+        } else {
+            "THREADSAFE=1"
+        },
         "DQS=0",
         "ENABLE_API_ARMOR",
     ] {
@@ -83,8 +101,21 @@ pub fn verify_engine() -> Result<(), StoreError> {
     }
     Ok(())
 }
+
+fn configure_limits(conn: &Connection) -> Result<(), StoreError> {
+    use rusqlite::limits::Limit;
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_BATCH_BYTES as i32 + 4096)
+        .map_err(db)?;
+    conn.set_limit(Limit::SQLITE_LIMIT_SQL_LENGTH, 16_384)
+        .map_err(db)?;
+    conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)
+        .map_err(db)?;
+    Ok(())
+}
+
 impl SqliteStore {
     /// 独占账户目录；不自动删除损坏数据 / Own an account directory; never silently rebuild.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(root: impl AsRef<Path>, account: &str, limits: Limits) -> Result<Self, StoreError> {
         let root = root.as_ref();
         let lock = files::lock_root(root)?;
@@ -93,6 +124,7 @@ impl SqliteStore {
         }
         Self::open_locked(root, account, limits, lock, false)
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_locked(
         root: &Path,
         account: &str,
@@ -122,15 +154,7 @@ impl SqliteStore {
         }
         let mut conn = Connection::open_with_flags(active.join("store.db"), flags).map_err(db)?;
         conn.busy_timeout(Duration::from_millis(100)).map_err(db)?;
-        conn.set_limit(
-            rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
-            MAX_BATCH_BYTES as i32 + 4096,
-        )
-        .map_err(db)?;
-        conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_SQL_LENGTH, 16_384)
-            .map_err(db)?;
-        conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)
-            .map_err(db)?;
+        configure_limits(&conn)?;
         let _deadline = deadline::Deadline::new(&conn, 30_000);
         conn.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;",
