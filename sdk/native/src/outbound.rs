@@ -1,4 +1,4 @@
-use crate::{Result, Status, client::Client, codec, id};
+use crate::{Result, SessionStore, Status, client::Client, codec, id};
 use newim_protocol::send::{self, Send, ServerFrame};
 use newim_sdk_core::{
     connection::AuthCause,
@@ -8,6 +8,7 @@ use newim_sdk_core::{
     store::*,
 };
 use serde_json::{json, value::RawValue};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
 const SEND_PATH: &str = "/api/v1/messages";
@@ -52,7 +53,7 @@ fn failure_code(status: u16, body: &str) -> String {
     }
 }
 
-impl Client {
+impl<S: SessionStore> Client<S> {
     pub(crate) fn queue_send(&mut self, body: &str) -> Result<()> {
         let context = self.last_context.clone().ok_or(Status::Busy)?;
         if !self.connection.accepts_ack(&context, self.now_ms) {
@@ -243,7 +244,17 @@ impl Client {
         let operation_id = self.next_store_id()?;
         let flight = self.sending.as_ref().ok_or(Status::InternalFailure)?;
         let now = self.now_ms;
-        let start = Instant::now();
+        #[cfg(not(target_arch = "wasm32"))]
+        let elapsed = {
+            let start = Instant::now();
+            move || start.elapsed().as_millis() as u64
+        };
+        #[cfg(target_arch = "wasm32")]
+        let elapsed = {
+            let clock = self.monotonic_millis;
+            let start = clock.map_or(0.0, |millis| millis());
+            move || clock.map_or(0, |millis| (millis() - start) as u64)
+        };
         let header = trace.map(|value| [value]);
         let headers = header.as_ref().map_or(&[][..], |value| &value[..]);
         let (_, trace) = self.connection.resolve_http_ack(
@@ -257,7 +268,7 @@ impl Client {
             },
             &ack,
             headers,
-            || now.saturating_add(start.elapsed().as_millis() as u64),
+            || now.saturating_add(elapsed()),
         )?;
         self.sending = None;
         self.emit(json!({

@@ -1,0 +1,13 @@
+[package]
+name = "newim-web-sqlite"
+version = "0.1.0-dev"
+edition = "2024"
+rust-version = "1.98.1"
+publish = false
+
+[lib]
+path = "../../../storage/sqlite/src/lib.rs"
+
+[dependencies]
+newim-sdk-core.workspace = true
+rusqlite = { version = "=0.43.0", default-features = false, features = ["ffi-sqlite-wasm-rs", "limits", "hooks", "serialize"] }

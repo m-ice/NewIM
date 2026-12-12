@@ -1,6 +1,7 @@
-//! Host-driven native SDK. Unsafe code is confined to the C entry points.
+//! Host-driven SDK session engine and its native C entry points.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(feature = "sqlite")]
 mod abi;
 mod client;
 mod codec;
@@ -9,16 +10,22 @@ mod friend_sync;
 mod history;
 mod outbound;
 mod settings;
+mod store;
 mod view;
 
+#[cfg(feature = "sqlite")]
 pub use abi::*;
+pub use client::Client as Session;
+pub use store::SessionStore;
 
 use newim_sdk_core::store::StoreError;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub const MAX_EVENT_BYTES: usize = 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(i32)]
-enum Status {
+pub enum Status {
     Ok = 0,
     InvalidInput = 1,
     Closed = 2,

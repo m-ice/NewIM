@@ -1,4 +1,5 @@
-use crate::{Result, Status, client::Client, id};
+use crate::{MAX_EVENT_BYTES, Result, Session, Status, id};
+use newim_store_sqlite::{Limits, SqliteStore};
 use std::{
     collections::HashMap,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -8,11 +9,11 @@ use std::{
 };
 
 const ABI_VERSION: u32 = 1;
-pub(crate) const MAX_EVENT_BYTES: usize = 1024 * 1024;
 const MAX_ROOT_BYTES: usize = 4096;
 const MAX_ACCOUNT_BYTES: usize = 128;
 
-type Entry = Arc<Mutex<Option<Client>>>;
+type NativeClient = Session<SqliteStore>;
+type Entry = Arc<Mutex<Option<NativeClient>>>;
 static CLIENTS: LazyLock<Mutex<HashMap<u64, Entry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn boundary(action: impl FnOnce() -> Result<Status>) -> i32 {
@@ -22,7 +23,10 @@ fn boundary(action: impl FnOnce() -> Result<Status>) -> i32 {
     }
 }
 
-fn with_client(handle: u64, action: impl FnOnce(&mut Client) -> Result<Status>) -> Result<Status> {
+fn with_client(
+    handle: u64,
+    action: impl FnOnce(&mut NativeClient) -> Result<Status>,
+) -> Result<Status> {
     let client = CLIENTS
         .lock()
         .map_err(|_| Status::InternalFailure)?
@@ -75,7 +79,8 @@ pub unsafe extern "C" fn newim_native_open(
         if !path.is_absolute() || root.as_bytes().contains(&0) {
             return Err(Status::InvalidInput);
         }
-        let instance = Client::open(path, account)?;
+        let store = SqliteStore::open(path, account, Limits::default())?;
+        let instance = Session::new(store)?;
         let handle = id()?;
         CLIENTS
             .lock()
