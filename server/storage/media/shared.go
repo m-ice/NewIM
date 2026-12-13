@@ -8,11 +8,19 @@ import (
 	app "github.com/m-ice/NewIM/server/media"
 )
 
+const sharedFields = "media_key,conversation_id,size_bytes,sha256"
+
+func mediaSchemaVersion(ctx context.Context, tx pgx.Tx) (int, error) {
+	var version int
+	err := tx.QueryRow(ctx, "SELECT max(version) FROM newim_meta.migrations").Scan(&version)
+	return version, err
+}
+
 // Check after inserting the grant. A concurrent transfer can commit while
 // the insert waits for the old grant's primary key to be released.
 func keyReserved(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
-	var version int
-	if err := tx.QueryRow(ctx, "SELECT max(version) FROM newim_meta.migrations").Scan(&version); err != nil {
+	version, err := mediaSchemaVersion(ctx, tx)
+	if err != nil {
 		return false, err
 	}
 	if version < 26 {
@@ -23,7 +31,7 @@ func keyReserved(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 		query += " OR EXISTS(SELECT 1 FROM newim.im_shared_media WHERE media_key=$1)"
 	}
 	var reserved bool
-	err := tx.QueryRow(ctx, query, key).Scan(&reserved)
+	err = tx.QueryRow(ctx, query, key).Scan(&reserved)
 	return reserved, err
 }
 
@@ -43,8 +51,7 @@ func (r *Repository) LoadSharedDownload(ctx context.Context, key string) (app.Sh
 	}
 	var asset app.SharedDownload
 	var digest []byte
-	err := r.pool.QueryRow(ctx, `SELECT media_key,conversation_id,size_bytes,sha256
-        FROM newim.im_shared_media WHERE media_key=$1`, key).Scan(&asset.MediaKey, &asset.ConversationID, &asset.Info.Size, &digest)
+	err := r.pool.QueryRow(ctx, "SELECT "+sharedFields+" FROM newim.im_shared_media WHERE media_key=$1", key).Scan(&asset.MediaKey, &asset.ConversationID, &asset.Info.Size, &digest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return app.SharedDownload{}, app.Fail(app.MediaNotFound)
 	}

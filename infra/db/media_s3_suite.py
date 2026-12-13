@@ -243,6 +243,11 @@ def main():
                     run_test(db, 'TestMediaS3ProviderReady', 'single', 'provider-restarted')
                     run_test(db, TESTS[args.suite], 'restart', 'media-s3-restart')
                     run_test(db, 'TestMediaS3Disposal', 'single', 'media-s3-disposal')
+                    upgrade = c.directory / 'media-upgrade.sql'
+                    upgrade.write_text(migration_sql(27))
+                    c.run(['docker', 'cp', str(upgrade), db.name + ':/tmp/media-upgrade.sql'],
+                          label='copy-media-upgrade')
+                    run_test(db, 'TestSharedMediaDownload', 'shared', 'media-s3-shared')
                 else:
                     run_test(db, TESTS[args.suite], 'single', 'media-s3-' + args.suite)
         print('TLS S3 media suite passed; command records: ' + str(c.directory))

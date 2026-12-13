@@ -133,6 +133,20 @@ func (r *Repository) CheckSchema(ctx context.Context) error {
 	if _, err = tx.Exec(ctx, "SELECT "+grantFields+" FROM newim.im_media_assets LIMIT 0"); err != nil {
 		return mapStorageError(err)
 	}
+	version, err := mediaSchemaVersion(ctx, tx)
+	if err != nil {
+		return mapStorageError(err)
+	}
+	if version >= 26 {
+		if _, err = tx.Exec(ctx, "SELECT media_key FROM newim.im_media_disposals LIMIT 0"); err != nil {
+			return mapStorageError(err)
+		}
+	}
+	if version >= 27 {
+		if _, err = tx.Exec(ctx, "SELECT "+sharedFields+" FROM newim.im_shared_media LIMIT 0"); err != nil {
+			return mapStorageError(err)
+		}
+	}
 	return mapStorageError(tx.Commit(ctx))
 }
 

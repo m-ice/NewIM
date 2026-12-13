@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +42,7 @@ func TestSharedMediaDownload(t *testing.T) {
 	// Upgrade the populated legacy HTTP fixture with the normal migration ledger.
 	cmd := exec.CommandContext(f.ctx, "psql", "-X", "-w", "-v", "ON_ERROR_STOP=1", "-d", testDSN, "-f", "/tmp/media-upgrade.sql")
 	must(t, cmd.Run())
+	testMediaSchemaAccess(t, f)
 	auth, err := authstore.Open(f.ctx, authstore.Config{DSN: testDSN, AllowLocalSocket: true, AdmissionRequired: true})
 	must(t, err)
 	defer auth.Close()
@@ -56,9 +58,15 @@ func TestSharedMediaDownload(t *testing.T) {
 	repo, err := assets.Open(f.ctx, assets.Config{DSN: testDSN, AllowLocalSocket: true})
 	must(t, err)
 	defer repo.Close()
-	objects, err := localfs.Open(root)
-	must(t, err)
-	defer objects.Close()
+	var objects media.ObjectDisposer
+	if f.objects != nil {
+		objects = fixtureS3Store(t, f.objects)
+	} else {
+		disk, err := localfs.Open(root)
+		must(t, err)
+		defer disk.Close()
+		objects = disk
+	}
 	state, err := repo.DisposeExpired(f.ctx, objects, "shared_owner", "close", meta.MediaKey)
 	must(t, err)
 	if state != assets.Shared {
@@ -104,4 +112,39 @@ func TestSharedMediaDownload(t *testing.T) {
 	}
 	f.requireDownload(restarted, peer, meta, 0)
 	restarted.requireRedacted(t, owner, peer, stranger, grant.UploadToken, string(data))
+}
+
+// Use a separate role inside the disposable database. Grant only the columns
+// needed to read key reservations and verify shared downloads.
+func testMediaSchemaAccess(t *testing.T, f *fixture) {
+	exec := func(sql string) {
+		t.Helper()
+		_, err := f.db.Exec(f.ctx, sql)
+		must(t, err)
+	}
+	exec(`CREATE ROLE media_reader LOGIN;
+        GRANT USAGE ON SCHEMA newim TO media_reader;
+        GRANT SELECT ON newim.im_media_assets TO media_reader`)
+	dsn := strings.Replace(testDSN, "user=newim_test", "user=media_reader", 1)
+	reader, err := assets.Open(f.ctx, assets.Config{DSN: dsn, AllowLocalSocket: true})
+	must(t, err)
+	defer reader.Close()
+	unavailable := func(name string) {
+		t.Helper()
+		if err := reader.CheckSchema(f.ctx); media.ErrorCode(err) != media.MediaStorageUnavailable {
+			t.Fatalf("missing %s access: got %v", name, err)
+		}
+	}
+	unavailable("migration")
+	exec(`GRANT USAGE ON SCHEMA newim_meta TO media_reader;
+        GRANT SELECT(version) ON newim_meta.migrations TO media_reader`)
+	unavailable("disposal")
+	exec("GRANT SELECT(media_key) ON newim.im_media_disposals TO media_reader")
+	unavailable("shared")
+	exec("GRANT SELECT(media_key,conversation_id,size_bytes,sha256) ON newim.im_shared_media TO media_reader")
+	must(t, reader.CheckSchema(f.ctx))
+	exec("REVOKE SELECT(sha256) ON newim.im_shared_media FROM media_reader")
+	unavailable("digest")
+	exec("GRANT SELECT(sha256) ON newim.im_shared_media TO media_reader")
+	must(t, reader.CheckSchema(f.ctx))
 }

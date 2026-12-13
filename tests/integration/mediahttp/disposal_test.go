@@ -16,8 +16,8 @@ import (
 	"github.com/m-ice/NewIM/server/media/s3store"
 )
 
-func TestMediaS3Disposal(t *testing.T) {
-	cfg := readS3Fixture(t)
+func fixtureS3Store(t *testing.T, cfg *s3Fixture) *s3store.Store {
+	t.Helper()
 	if cfg == nil || cfg.Bucket != "newim-media-fixture" || cfg.Endpoint != "https://objects.newim.test:8443" {
 		t.Fatal("requires isolated S3 fixture")
 	}
@@ -28,11 +28,18 @@ func TestMediaS3Disposal(t *testing.T) {
 	store, err := s3store.Open(ctx, s3store.Config{Region: cfg.Region, Endpoint: cfg.Endpoint, Bucket: cfg.Bucket,
 		CAFile: cfg.CAFile, StagingRoot: filepath.Join(t.TempDir(), "staging")})
 	must(t, err)
-	defer store.Close()
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
+func TestMediaS3Disposal(t *testing.T) {
+	cfg := readS3Fixture(t)
+	store := fixtureS3Store(t, cfg)
+	ctx := t.Context()
 	key := "disposal-" + rand.Text()
 	data := []byte("synthetic private object")
 	info := media.ObjectInfo{Size: int64(len(data)), SHA256: sha256.Sum256(data)}
-	_, err = store.PutImmutable(ctx, key, bytes.NewReader(data), info)
+	_, err := store.PutImmutable(ctx, key, bytes.NewReader(data), info)
 	must(t, err)
 	wrong := info
 	wrong.SHA256[0] ^= 1

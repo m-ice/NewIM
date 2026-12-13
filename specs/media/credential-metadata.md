@@ -75,10 +75,19 @@ kind/contentType/size/SHA-256、grant ID/digest、expiry、`completed_at` 和 cl
 
 ## Private download
 
-`ResolvePrivateDownload` 先读取 ready asset，再验证当前 membership、调用方全部五个可信身份字段和持久资产全部五个身份字段，
-全部成功后最后调用注入 signer。默认 60 秒，最大 300 秒。未知、pending、非成员或
-身份不匹配必须在 signer 之前返回稳定错误；URL 不得进入 PostgreSQL、日志、trace 或
-metrics。
+下载先读取就绪的上传记录并校验原上传身份。只有明确返回 `MEDIA_NOT_FOUND` 时才查询迁移 027 的共享下载表。共享记录仅提供媒体键、会话、字节数和内容校验值，不能用作上传或发送授权。读取异常、媒体键不一致和不合法记录均停止处理。
+
+两条路径都校验当前成员关系和调用方的用户、设备、会话、连接、令牌。通过后才签发下载地址，默认 60 秒，最大 300 秒。直接返回文件时，打开并核对内容后再次检查访问权限。URL 不写入数据库、日志、追踪或指标。
+
+启用媒体服务时，网关检查上传表和迁移版本的读取权限。部署时授予服务账号访问相关 schema 的权限和以下列的只读权限，保留原上传表的正常读写权限。
+
+| 最低迁移版本 | 表 | 读取列 |
+| --- | --- | --- |
+| 005 | `newim_meta.migrations` | `version` |
+| 026 | `newim.im_media_disposals` | `media_key` |
+| 027 | `newim.im_shared_media` | `media_key`、`conversation_id`、`size_bytes`、`sha256` |
+
+低于对应版本时不要求后续表存在。已部署的表缺失或不可读时，网关拒绝启动媒体服务。处置权限仅交给内部维护进程。
 
 ## Message persistence seam
 
