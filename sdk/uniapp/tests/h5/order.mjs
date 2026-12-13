@@ -269,6 +269,10 @@ try {
   const otherCache = await cachedFriends(view, other, "other_account", "friends");
   assert.equal(otherCache.revision, null);
   assert.deepEqual(otherCache.items, []);
+  const peerRemark = "申请方的备注";
+  await friendRequest(view, other, "peer_remark", { operation: "remark", peerId: receiver.account, remark: peerRemark });
+  const peerRevision = await syncFriends(view, other);
+
   receive = await view.call("open", receiver.account);
   await ready(view, receive, receiver);
   assert.deepEqual((await cachedFriends(view, receive, "back_to_account", "friends")).items, restoredFriend.items);
@@ -277,6 +281,21 @@ try {
   assert.equal(BigInt(await syncFriends(view, receive)), BigInt(published) + 1n);
   assert.deepEqual((await cachedFriends(view, receive, "removed_friends", "friends")).items, []);
   console.log("PASS H5 friends approval, private remark, cache reopen and incremental removal");
+
+  const retained = await peer.call("open", sender.account);
+  await ready(peer, retained, sender);
+  const { page: peerList } = await friendRequest(peer, retained, "after_removal", { operation: "list", limit: 1 });
+  assert.equal(peerList.latestRevision, peerRevision);
+  assert.equal(peerList.items.length, 1);
+  assert.equal(peerList.items[0].profile.userId, receiver.account);
+  assert.equal(peerList.items[0].remark, peerRemark);
+  assert.equal(await syncFriends(peer, retained), peerRevision);
+  const retainedCache = await cachedFriends(peer, retained, "retained", "friends");
+  assert.equal(retainedCache.revision, peerRevision);
+  assert.deepEqual(retainedCache.items, peerList.items);
+  assert.equal(await peer.call("close", retained), true);
+  console.log("PASS H5 one-sided removal preserves the peer's friend, remark and revision");
+
   assert.deepEqual(await messages(view, receive), [...recovered, ["uni_offline", "4"]]);
   assert.equal(await invoke(view, receive, "listConversations", { limit: 16 }), "");
   const directory = await take(view, receive, "conversations");
