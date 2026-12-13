@@ -21,9 +21,11 @@ typedef FriendView = ({
 
 final class FriendStore {
   FriendStore(this._session) {
+    if (_session.isReady) _readyAuthorization = _session.authorizationRevision;
     _subscription = _session.events.listen(
       (event) {
         if (event.type == 'ready') {
+          _readyAuthorization = _session.authorizationRevision;
           unawaited(refresh());
         } else if (event.type == 'unavailable' ||
             event.type == 'authorization_pending') {
@@ -47,11 +49,18 @@ final class FriendStore {
   bool _closed = false;
   bool _refreshPending = false;
   int _generation = 0;
+  int? _readyAuthorization;
   FriendWriteState? _writeState;
   final _applications = <(String, String), String>{};
 
   Stream<FriendView> get updates => _updates.stream;
   int get generation => _generation;
+
+  // A new authorization can become ready before the store receives its events.
+  bool get _available =>
+      !_closed &&
+      _session.isReady &&
+      _readyAuthorization == _session.authorizationRevision;
 
   FriendView get view => (
     list: _list,
@@ -59,7 +68,7 @@ final class FriendStore {
     more: _after != null,
     busy: _busy,
     closed: _closed,
-    available: !_closed && _session.isReady,
+    available: _available,
     revision: _revision,
     error: _error,
     writeState: _writeState,
@@ -72,7 +81,7 @@ final class FriendStore {
 
   Future<void> refresh() {
     if (_busy) {
-      if (!_closed && _session.isReady) _refreshPending = true;
+      if (_available) _refreshPending = true;
       return Future.value();
     }
     return _run((generation) async {
@@ -113,16 +122,11 @@ final class FriendStore {
         !_items.any((item) => identical(item, application))) {
       return Future.value();
     }
-    return _run((generation) async {
-      // Hold the action while queued session changes invalidate old rows.
-      await Future<void>.delayed(Duration.zero);
-      if (!_current(generation) || !_session.isReady) return;
-      await _write(generation, {
-        'operation': 'respond',
-        'requestId': application.id,
-        'applicantId': application.applicantId,
-        'decision': approve ? 'accept' : 'reject',
-      });
+    return _change({
+      'operation': 'respond',
+      'requestId': application.id,
+      'applicantId': application.applicantId,
+      'decision': approve ? 'accept' : 'reject',
     });
   }
 
@@ -162,11 +166,11 @@ final class FriendStore {
   }
 
   Future<void> _sync(int generation) async {
-    if (!_current(generation) || !_session.isReady) return;
+    if (!_current(generation)) return;
     NewIMFriendSync progress;
     do {
       progress = await _session.syncFriends();
-      if (!_current(generation) || !_session.isReady) return;
+      if (!_current(generation)) return;
     } while (progress.hasMore);
     await _reload(generation);
     if (_current(generation) &&
@@ -208,7 +212,7 @@ final class FriendStore {
   }
 
   Future<void> _run(Future<void> Function(int) action) async {
-    if (_closed || _busy || !_session.isReady) return;
+    if (_busy || !_available) return;
     final generation = _generation;
     _busy = true;
     _error = null;
@@ -227,10 +231,11 @@ final class FriendStore {
     }
   }
 
-  bool _current(int generation) => !_closed && generation == _generation;
+  bool _current(int generation) => _available && generation == _generation;
 
   void _clear() {
     ++_generation;
+    _readyAuthorization = null;
     _items = const [];
     _after = null;
     _revision = null;

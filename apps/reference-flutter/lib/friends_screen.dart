@@ -251,14 +251,10 @@ class _FriendsScreenState extends State<FriendsScreen>
     final navigator = Navigator.of(context);
     late final DialogRoute<void> dialog;
 
-    bool canSubmit() =>
-        dialog.isCurrent && _canAct(store, generation) && !store.view.busy;
-
-    Future<void> confirm() async {
-      if (!canSubmit()) return;
-      // Let queued authorization events reach the store before committing.
-      await Future<void>.delayed(Duration.zero);
-      if (!canSubmit()) return;
+    void confirm() {
+      if (!dialog.isCurrent || !_canAct(store, generation) || store.view.busy) {
+        return;
+      }
       unawaited(submit(store));
       navigator.pop();
     }

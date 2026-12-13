@@ -310,6 +310,16 @@ void main() {
       expect(store.view.writeState, isNull);
       expect(store.view.items.cast<NewIMFriend>().single.remark, '已保存');
       expect(writes, 1);
+
+      fixture.emit('unavailable');
+      fixture.emit('ready');
+      final available = store.view.available;
+      await store.remark('bob', '过期的修改');
+      await Future<void>.delayed(Duration.zero);
+      expect(writes, 1);
+      expect(available, isFalse);
+      expect(store.view.available, isTrue);
+      expect(store.view.items.cast<NewIMFriend>().single.remark, '已保存');
     },
   );
 
