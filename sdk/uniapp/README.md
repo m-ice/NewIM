@@ -93,7 +93,10 @@ python3 -B sdk/uniapp/check.py package --platform web
 Firefox 需支持 WebDriver BiDi 的标签页离线模式，Web SDK 源码目录需包含对应的测试入口。
 测试切换浏览器离线状态，验证同一会话重连后补齐漏收消息并确认待发消息。
 在 macOS 上可运行 `python3 -B sdk/uniapp/check.py order --platform web --safari`，
-通过一次性 iOS 26.0 模拟器中的 Safari 测试两种 H5 宿主。Safari 运行使用真实网关进程替换验证恢复，
+通过一次性 iPhone 模拟器中的 Safari 测试两种 H5 宿主。默认使用 iOS 26.0。
+可用 `NEWIM_IOS_RUNTIME` 指定 `xcrun simctl list runtimes` 中的 iOS 运行时标识。
+指定版本不可用或该版本下没有可用的 iPhone 机型时，检查会直接报错。
+Safari 测试替换真实网关进程以验证恢复，
 临时证书只加入该模拟器的信任库，模拟器在测试退出时删除。
 归档保留 Web SDK 的原始清单、依赖告知和许可证文件。
 [DCloud Web 插件目录](https://doc.dcloud.net.cn/uni-app-x/plugin/uts-plugin.html)

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import hashlib
 from http.client import HTTPSConnection
 import json
+import os
 from pathlib import Path
 import platform
 import plistlib
@@ -21,7 +22,7 @@ from check import run
 from check_h5 import HOSTS, PROBE, compile_host, digest, web_inputs
 from safari_fixture import browser_fixture
 
-RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-0"
+DEFAULT_RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-26-0"
 APP_ID = "io.newim.fixture.safariopener"
 APP_NAME = "NewIMSafariOpener"
 CHECKS = ["account proof", "stale credentials", "live delivery", "gateway recovery", "persisted reopen", "logout"]
@@ -31,27 +32,35 @@ def capture(*args, **options):
     return run(*args, stdout=subprocess.PIPE, **options).stdout
 
 
+def select_iphone(inventory, runtime):
+    runtimes = {item["identifier"]: item["version"] for item in inventory["runtimes"]
+                if item["platform"] == "iOS" and item["isAvailable"]}
+    if runtime not in runtimes:
+        raise RuntimeError(f"Unavailable iOS simulator runtime: {runtime}")
+    models = {item["identifier"] for item in inventory["devicetypes"] if item["name"].startswith("iPhone ")}
+    for device in inventory["devices"].get(runtime, ()):
+        if device["isAvailable"] and device.get("deviceTypeIdentifier") in models:
+            return runtimes[runtime], device["deviceTypeIdentifier"]
+    raise RuntimeError(f"No available iPhone simulator for {runtime}")
+
+
 @contextmanager
 def simulator():
     inventory = json.loads(capture("xcrun", "simctl", "list", "--json"))
-    runtimes = {item["identifier"]: item["version"] for item in inventory["runtimes"] if item["isAvailable"]}
-    phones = [item for item in inventory["devices"].get(RUNTIME, ())
-              if item["isAvailable"] and item["name"].startswith("iPhone ") and item.get("deviceTypeIdentifier")]
-    if RUNTIME not in runtimes or not phones:
-        raise RuntimeError("Install the iOS 26.0 simulator runtime and an iPhone device in Xcode")
-    version = runtimes[RUNTIME]
+    runtime = os.environ.get("NEWIM_IOS_RUNTIME") or DEFAULT_RUNTIME
+    version, model = select_iphone(inventory, runtime)
     name = "NewIM H5 Safari " + token_hex(6)
     try:
-        identifier = capture("xcrun", "simctl", "create", name, phones[0]["deviceTypeIdentifier"],
-                             RUNTIME, text=True, timeout=40).strip()
+        identifier = capture("xcrun", "simctl", "create", name, model, runtime, text=True, timeout=40).strip()
         device = str(UUID(identifier)).upper()
     except (subprocess.SubprocessError, ValueError):
         devices = json.loads(capture("xcrun", "simctl", "list", "devices", "--json"))["devices"]
-        matches = [item["udid"] for item in devices.get(RUNTIME, ()) if item["name"] == name]
+        matches = [item["udid"] for item in devices.get(runtime, ()) if item["name"] == name]
         if len(matches) == 1:
             run("xcrun", "simctl", "delete", matches[0], timeout=60)
         raise
     try:
+        print("Starting Safari simulator", runtime, model, flush=True)
         run("xcrun", "simctl", "boot", device, timeout=60)
         status = capture("xcrun", "simctl", "bootstatus", device, "-b", text=True, timeout=420)
         if "Finished" not in [line.strip() for line in status.splitlines()]:
