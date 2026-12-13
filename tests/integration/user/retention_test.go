@@ -111,6 +111,7 @@ func testPrivateCleanup(t *testing.T, f *fixture, server *process) {
 	f.requireCount("SELECT count(*) FROM newim.im_user_profiles WHERE user_id='alice'", 0)
 	f.requireCount("SELECT count(*) FROM newim.im_account_private_cleanup", 1)
 	testMediaDependency(t, f, repo, server)
+	testMediaDisposal(t, f, repo, server)
 }
 
 func testUncommittedDraft(t *testing.T, f *fixture, repo *store.Repository) {

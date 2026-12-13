@@ -85,6 +85,8 @@ def check_catalog(db, target=None):
     expected |= {'im_account_cancellations'} if target >= 24 else set()
     if target >= 25:
         expected |= {'im_retention_rules', 'im_retention_holds', 'im_account_private_cleanup'}
+    if target >= 26:
+        expected.add('im_media_disposals')
     actual_tables = set(db.sql("SELECT tablename FROM pg_tables WHERE schemaname='newim';").splitlines())
     if actual_tables != expected:
         raise Failure('exact catalog table set: missing='+repr(sorted(expected-actual_tables))+
@@ -1681,6 +1683,16 @@ def migrations(db, commands):
            "INSERT INTO newim.im_retention_holds VALUES ('alice','case_one','all');")
     after = snapshot(db)
     print('PASS populated 025 preserves existing requests and validates retention rules', flush=True)
+    before = after
+    db.sql(migration_sql(26))
+    check_catalog(db, 26)
+    after = snapshot(db)
+    equal({k: after[k] for k in before if k != 'migrations'},
+          {k: v for k, v in before.items() if k != 'migrations'}, '026 preserves assets and retention')
+    scalar(db, "SELECT count(*) FROM newim.im_media_disposals;", 0, '026 starts without receipts')
+    db.sql("INSERT INTO newim.im_media_disposals(media_key,user_id,request_id) VALUES ('asset','alice','absent');",
+           error='23503')
+    print('PASS populated 026 preserves existing assets and retention policy', flush=True)
     db.sql(migration_sql())
     equal(snapshot(db), after, 'head replay stable')
     concurrent = [db.session(migration_sql()) for _ in range(4)]

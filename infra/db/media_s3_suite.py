@@ -242,6 +242,7 @@ def main():
                     restart_database(db)
                     run_test(db, 'TestMediaS3ProviderReady', 'single', 'provider-restarted')
                     run_test(db, TESTS[args.suite], 'restart', 'media-s3-restart')
+                    run_test(db, 'TestMediaS3Disposal', 'single', 'media-s3-disposal')
                 else:
                     run_test(db, TESTS[args.suite], 'single', 'media-s3-' + args.suite)
         print('TLS S3 media suite passed; command records: ' + str(c.directory))
