@@ -113,11 +113,16 @@ final class FriendStore {
         !_items.any((item) => identical(item, application))) {
       return Future.value();
     }
-    return _change({
-      'operation': 'respond',
-      'requestId': application.id,
-      'applicantId': application.applicantId,
-      'decision': approve ? 'accept' : 'reject',
+    return _run((generation) async {
+      // Hold the action while queued session changes invalidate old rows.
+      await Future<void>.delayed(Duration.zero);
+      if (!_current(generation) || !_session.isReady) return;
+      await _write(generation, {
+        'operation': 'respond',
+        'requestId': application.id,
+        'applicantId': application.applicantId,
+        'decision': approve ? 'accept' : 'reject',
+      });
     });
   }
 

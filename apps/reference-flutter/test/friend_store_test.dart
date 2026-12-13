@@ -536,7 +536,11 @@ void main() {
         ];
         fixture.emit('authorization_pending');
         fixture.emit('ready');
+        for (final action in oldActions) {
+          action();
+        }
         await tester.pumpAndSettle();
+        expect(operations, ['apply']);
         for (final action in oldActions) {
           action();
           await tester.pumpAndSettle();
