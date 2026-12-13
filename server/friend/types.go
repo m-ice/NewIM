@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/m-ice/NewIM/server/auth/session"
 	"github.com/m-ice/NewIM/server/user"
 )
 
@@ -117,7 +118,7 @@ type ChangePage struct {
 type Store interface {
 	Apply(context.Context, string, ApplyRequest) (Application, error)
 	Respond(context.Context, string, ResponseRequest) (Application, error)
-	Remark(context.Context, string, string, string) (Edge, error)
+	Remark(context.Context, session.BearerSession, string, string) (Edge, error)
 	Remove(context.Context, string, string) (bool, error)
 	List(context.Context, string, ListRequest) (EdgePage, error)
 	ListApplications(context.Context, string, ApplicationListRequest) (ApplicationPage, error)

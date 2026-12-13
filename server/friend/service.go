@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/m-ice/NewIM/server/auth/session"
 	"github.com/m-ice/NewIM/server/user"
 )
 
@@ -41,13 +42,13 @@ func (s *Service) Respond(ctx context.Context, owner string, req ResponseRequest
 	return s.store.Respond(ctx, owner, req)
 }
 
-func (s *Service) Remark(ctx context.Context, owner, peer, remark string) (Edge, error) {
-	if ctx == nil || !validPair(owner, peer) || !validText(remark) {
+func (s *Service) Remark(ctx context.Context, bearer session.BearerSession, peer, remark string) (Edge, error) {
+	if ctx == nil || !validPair(bearer.UserID(), peer) || !validText(remark) {
 		return Edge{}, InvalidInput
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	return s.store.Remark(ctx, owner, peer, remark)
+	return s.store.Remark(ctx, bearer, peer, remark)
 }
 
 func (s *Service) Remove(ctx context.Context, owner, peer string) (bool, error) {

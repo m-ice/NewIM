@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/m-ice/NewIM/server/auth/bearerhttp"
+	"github.com/m-ice/NewIM/server/auth/session"
 	"github.com/m-ice/NewIM/server/friend"
 	"github.com/m-ice/NewIM/server/userhttp"
 )
@@ -95,7 +96,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	field, value, err := h.dispatch(r.Context(), path, identity.UserID(), raw)
+	field, value, err := h.dispatch(r.Context(), path, identity, raw)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -103,7 +104,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"version": 1, field: value})
 }
 
-func (h *Handler) dispatch(ctx context.Context, path, owner string, raw []byte) (string, any, error) {
+func (h *Handler) dispatch(ctx context.Context, path string, identity session.BearerSession, raw []byte) (string, any, error) {
+	owner := identity.UserID()
 	switch path {
 	case applyRoute:
 		var req friend.ApplyRequest
@@ -135,7 +137,7 @@ func (h *Handler) dispatch(ctx context.Context, path, owner string, raw []byte) 
 			Remark *string `json:"remark"`
 		}
 		if decode(raw, &req) && req.Remark != nil {
-			result, err := h.service.Remark(ctx, owner, req.PeerID, *req.Remark)
+			result, err := h.service.Remark(ctx, identity, req.PeerID, *req.Remark)
 			return "friend", result, err
 		}
 	case removeRoute:
@@ -203,6 +205,10 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 }
 
 func writeServiceError(w http.ResponseWriter, err error) {
+	if status, _ := bearerhttp.MapAuthenticationError(err); status == http.StatusUnauthorized {
+		writeUnauthorized(w)
+		return
+	}
 	code := friend.ErrorCode(err)
 	status := http.StatusServiceUnavailable
 	switch code {

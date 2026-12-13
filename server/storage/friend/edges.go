@@ -4,7 +4,9 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/m-ice/NewIM/server/auth/session"
 	app "github.com/m-ice/NewIM/server/friend"
+	"github.com/m-ice/NewIM/server/storage/authsession"
 	"github.com/m-ice/NewIM/server/storage/user/cancellation"
 )
 
@@ -26,7 +28,8 @@ func ensureEdge(ctx context.Context, tx pgx.Tx, owner, peer string) error {
 
 // Remark updates only the authenticated owner's edge.
 // Remark 只更新当前已核验账号的好友备注。
-func (r *Repository) Remark(ctx context.Context, actor, peer, remark string) (app.Edge, error) {
+func (r *Repository) Remark(ctx context.Context, bearer session.BearerSession, peer, remark string) (app.Edge, error) {
+	actor := bearer.UserID()
 	if ctx == nil || !validPair(actor, peer) || !validText(remark) {
 		return app.Edge{}, app.InvalidInput
 	}
@@ -40,8 +43,12 @@ func (r *Repository) Remark(ctx context.Context, actor, peer, remark string) (ap
 	if err = lockPair(ctx, tx, actor, peer); err != nil {
 		return app.Edge{}, err
 	}
-	// A request authenticated before cancellation can still be waiting for
-	// the pair lock. Read the current state after taking the account locks.
+	// Withdrawal restores account access, but cannot revive the session
+	// that authenticated this request before the cancellation.
+	expiry, err := authsession.LockVerifiedBearer(ctx, tx, bearer)
+	if err != nil {
+		return app.Edge{}, err
+	}
 	pending, err := cancellation.Active(ctx, tx, actor)
 	if err != nil {
 		return app.Edge{}, app.StorageUnavailable
@@ -65,6 +72,9 @@ func (r *Repository) Remark(ctx context.Context, actor, peer, remark string) (ap
 		if err = appendChange(ctx, tx, actor, peer, app.FriendUpserted, edge); err != nil {
 			return app.Edge{}, err
 		}
+	}
+	if err = authsession.CheckLockedBearerExpiry(ctx, tx, expiry); err != nil {
+		return app.Edge{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return app.Edge{}, app.StorageUnavailable
