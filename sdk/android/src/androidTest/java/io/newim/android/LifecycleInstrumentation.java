@@ -3,6 +3,9 @@ package io.newim.android;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
@@ -141,6 +144,9 @@ public final class LifecycleInstrumentation extends Instrumentation {
             if (enableIdle) shell("dumpsys deviceidle enable");
             runOnMainSync(monitor::start);
             expect(events, DeviceLifecycle.Change.AVAILABLE, "foreground");
+            if (Build.VERSION.SDK_INT >= 24) {
+                verifyLossBeforeSystemUpdate(monitor, events);
+            }
             runOnMainSync(() -> require(screen.moveTaskToBack(true), "move app to background"));
             expect(events, DeviceLifecycle.Change.LOST, "background");
             runOnMainSync(() -> getTargetContext().startActivity(activity));
@@ -163,6 +169,26 @@ public final class LifecycleInstrumentation extends Instrumentation {
             restoreConnectivity(wifiEnabled, dataEnabled);
             runOnMainSync(screen::finish);
         }
+    }
+
+    private void verifyLossBeforeSystemUpdate(DeviceLifecycle monitor,
+                                              LinkedBlockingQueue<DeviceLifecycle.Change> events)
+            throws InterruptedException {
+        ConnectivityManager connectivity = getTargetContext().getSystemService(ConnectivityManager.class);
+        Network network = connectivity.getActiveNetwork();
+        require(network != null, "missing foreground network");
+        NetworkCapabilities capabilities = connectivity.getNetworkCapabilities(network);
+        require(capabilities != null, "missing foreground capabilities");
+
+        // Keep the system snapshot connected while the callback reports a loss.
+        monitor.onLost(network);
+        monitor.onCapabilitiesChanged(network, capabilities);
+        expect(events, DeviceLifecycle.Change.LOST, "loss before system snapshot changes");
+        runOnMainSync(() -> require(events.isEmpty(), "late capabilities restored a lost network"));
+
+        monitor.onAvailable(network);
+        monitor.onCapabilitiesChanged(network, capabilities);
+        expect(events, DeviceLifecycle.Change.AVAILABLE, "new default network callback");
     }
 
     private void restoreConnectivity(boolean wifiEnabled, boolean dataEnabled) throws Exception {

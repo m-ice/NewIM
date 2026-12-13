@@ -18,7 +18,8 @@ import androidx.lifecycle.LifecycleOwner;
 import androidx.lifecycle.ProcessLifecycleOwner;
 
 /** Observes Android state on the main thread and reports only effective network changes. */
-final class DeviceLifecycle implements AutoCloseable, DefaultLifecycleObserver {
+final class DeviceLifecycle extends ConnectivityManager.NetworkCallback
+        implements AutoCloseable, DefaultLifecycleObserver {
     enum Change {
         AVAILABLE("network_available"), CHANGED("network_changed"), LOST("network_lost");
 
@@ -39,23 +40,6 @@ final class DeviceLifecycle implements AutoCloseable, DefaultLifecycleObserver {
     private final PowerManager power;
     private final Lifecycle lifecycle;
     private final Listener listener;
-    private final Runnable refreshOnMain = this::refresh;
-    private final ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
-        @Override
-        public void onAvailable(Network network) {
-            main.post(refreshOnMain);
-        }
-
-        @Override
-        public void onLost(Network network) {
-            main.post(refreshOnMain);
-        }
-
-        @Override
-        public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
-            main.post(refreshOnMain);
-        }
-    };
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -65,6 +49,8 @@ final class DeviceLifecycle implements AutoCloseable, DefaultLifecycleObserver {
 
     private boolean started;
     private boolean closed;
+    private Network defaultNetwork;
+    private boolean hasInternet;
     private Network active;
 
     DeviceLifecycle(Context context, Listener listener) {
@@ -91,7 +77,7 @@ final class DeviceLifecycle implements AutoCloseable, DefaultLifecycleObserver {
         }
         try {
             if (Build.VERSION.SDK_INT >= 24) {
-                connectivity.registerDefaultNetworkCallback(callback);
+                connectivity.registerDefaultNetworkCallback(this);
             }
         } catch (RuntimeException error) {
             app.unregisterReceiver(receiver);
@@ -100,6 +86,45 @@ final class DeviceLifecycle implements AutoCloseable, DefaultLifecycleObserver {
         started = true;
         lifecycle.addObserver(this);
         refresh();
+    }
+
+    @Override
+    public void onAvailable(Network network) {
+        main.post(() -> {
+            if (!started || network.equals(defaultNetwork)) {
+                return;
+            }
+            defaultNetwork = network;
+            hasInternet = false;
+            // Only API 26+ guarantees a capabilities callback after onAvailable.
+            if (Build.VERSION.SDK_INT < 26) {
+                hasInternet = supportsInternet(connectivity.getNetworkCapabilities(network));
+                refresh();
+            }
+        });
+    }
+
+    @Override
+    public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
+        boolean available = supportsInternet(capabilities);
+        main.post(() -> {
+            if (started && network.equals(defaultNetwork)) {
+                hasInternet = available;
+                refresh();
+            }
+        });
+    }
+
+    @Override
+    public void onLost(Network network) {
+        main.post(() -> {
+            // A synchronous lookup can still return the network just lost.
+            if (started && network.equals(defaultNetwork)) {
+                defaultNetwork = null;
+                hasInternet = false;
+                refresh();
+            }
+        });
     }
 
     @Override
@@ -122,10 +147,12 @@ final class DeviceLifecycle implements AutoCloseable, DefaultLifecycleObserver {
         started = false;
         lifecycle.removeObserver(this);
         if (Build.VERSION.SDK_INT >= 24) {
-            connectivity.unregisterNetworkCallback(callback);
+            connectivity.unregisterNetworkCallback(this);
         }
         app.unregisterReceiver(receiver);
-        main.removeCallbacks(refreshOnMain);
+        main.removeCallbacksAndMessages(null);
+        defaultNetwork = null;
+        hasInternet = false;
         active = null;
     }
 
@@ -146,11 +173,16 @@ final class DeviceLifecycle implements AutoCloseable, DefaultLifecycleObserver {
         if (!lifecycle.getCurrentState().isAtLeast(Lifecycle.State.STARTED) || power.isDeviceIdleMode()) {
             return null;
         }
+        if (Build.VERSION.SDK_INT >= 24) {
+            return hasInternet ? defaultNetwork : null;
+        }
         Network network = connectivity.getActiveNetwork();
-        NetworkCapabilities capabilities = network == null ? null : connectivity.getNetworkCapabilities(network);
+        return network != null && supportsInternet(connectivity.getNetworkCapabilities(network)) ? network : null;
+    }
+
+    private static boolean supportsInternet(NetworkCapabilities capabilities) {
         // The gateway can be on a private network without Android's public validation probe.
-        return capabilities != null && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                ? network : null;
+        return capabilities != null && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
     }
 
     private static void requireMainThread() {
