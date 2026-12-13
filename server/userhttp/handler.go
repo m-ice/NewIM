@@ -112,7 +112,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, string(user.InvalidInput))
 			return
 		}
-		profile, err := h.service.Update(r.Context(), identity.UserID(), patch)
+		profile, err := h.service.Update(r.Context(), identity, patch)
 		writeProfileResult(w, profile, err)
 		return
 	}
@@ -169,6 +169,10 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 
 func writeProfileResult(w http.ResponseWriter, profile user.Profile, err error) {
 	if err != nil {
+		if status, _ := bearerhttp.MapAuthenticationError(err); status == http.StatusUnauthorized {
+			writeUnauthorized(w)
+			return
+		}
 		WriteServiceError(w, err)
 		return
 	}

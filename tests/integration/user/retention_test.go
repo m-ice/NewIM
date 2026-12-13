@@ -9,13 +9,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/m-ice/NewIM/server/auth/session"
 	"github.com/m-ice/NewIM/server/storage/conversationsync"
 	store "github.com/m-ice/NewIM/server/storage/user"
 	"github.com/m-ice/NewIM/server/storage/user/cancellation"
 	"github.com/m-ice/NewIM/server/user"
 )
 
-func testPrivateCleanup(t *testing.T, f *fixture, server *process) {
+func testPrivateCleanup(t *testing.T, f *fixture, server *process, original session.BearerSession) {
 	f.admit("bob", "laptop")
 	repo, err := store.Open(f.ctx, store.Config{DSN: testDSN, AllowLocalSocket: true})
 	must(t, err)
@@ -83,7 +84,7 @@ func testPrivateCleanup(t *testing.T, f *fixture, server *process) {
 	check("alice", "first", store.Cleared)
 	check("alice", "first", store.Cleared)
 	nickname := "late write"
-	if _, err := repo.Update(f.ctx, "alice", user.Patch{Nickname: &nickname}); err != user.CancellationPending {
+	if _, err := repo.Update(f.ctx, original, user.Patch{Nickname: &nickname}); session.ErrorCode(err) != session.AuthTokenUnknown {
 		t.Fatalf("late profile update: %v", err)
 	}
 	f.requireCount("SELECT count(*) FROM newim.im_account_private_cleanup WHERE user_id='alice' AND request_id='first'", 1)
@@ -113,6 +114,7 @@ func testPrivateCleanup(t *testing.T, f *fixture, server *process) {
 	testMediaDependency(t, f, repo, server)
 	testMediaDisposal(t, f, repo, server)
 	testRemarkCleanup(t, f, server, repo)
+	testDelayedProfileUpdate(t, f, server, repo)
 }
 
 func testUncommittedDraft(t *testing.T, f *fixture, repo *store.Repository) {

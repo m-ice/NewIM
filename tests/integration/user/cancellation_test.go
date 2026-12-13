@@ -178,6 +178,8 @@ func TestUserCancellationRecovery(t *testing.T) {
 	f.call(p, http.MethodGet, sessionPath, session.Token.RawToken(), nil, nil).requireOK(t, false)
 	_, err = f.db.Exec(f.ctx, "ALTER TABLE newim.unavailable_deliveries RENAME TO im_push_deliveries")
 	must(t, err)
+	original, err := f.auth.AuthenticateBearer(f.ctx, session.Token.RawToken())
+	must(t, err)
 	receipt := f.cancellation(p, "apply", "alice", "first").requireCancellation(t, "pending")
 	must(t, p.cmd.Process.Signal(syscall.SIGTERM))
 	select {
@@ -196,5 +198,5 @@ func TestUserCancellationRecovery(t *testing.T) {
 	f.cancellation(restarted, "withdraw", "alice", "first").requireError(t, 409, "USER_CANCELLATION_EXPIRED")
 	f.cancellation(restarted, "apply", "alice", "first").requireCancellation(t, "expired")
 	f.login(restarted).requireError(t, 403, "AUTH_SESSION_NOT_ELIGIBLE")
-	testPrivateCleanup(t, f, restarted)
+	testPrivateCleanup(t, f, restarted, original)
 }

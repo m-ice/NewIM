@@ -3,10 +3,7 @@
 package user_test
 
 import (
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -110,41 +107,16 @@ func testRemarkCleanup(t *testing.T, f *fixture, p *process, accounts *store.Rep
 	f.requireCount("SELECT count(*) FROM newim.im_friend_applications WHERE applicant_id='dana' AND message='delivered' AND state='accepted'", 1)
 }
 
-type delayedRemarkBody struct {
-	io.ReadCloser
-	beforeRead func()
-}
-
-func (b *delayedRemarkBody) Read(buf []byte) (int, error) {
-	if b.beforeRead != nil {
-		b.beforeRead()
-		b.beforeRead = nil
-	}
-	return b.ReadCloser.Read(buf)
-}
-
-// The handler authenticates before reading the request body. Complete both
-// account transitions in that interval, before the write can take any locks.
 func testDelayedRemark(t *testing.T, f *fixture, repo *friends.Repository, token string, cancelAndWithdraw func()) {
 	svc, err := friend.NewService(repo)
 	must(t, err)
 	h, err := friendhttp.New(svc, f.auth, gateway.NewProfileBudget(10, 10))
 	must(t, err)
-	req := httptest.NewRequest(http.MethodPost, "https://localhost/api/v1/friends/remark", strings.NewReader(`{"peerId":"erin","remark":"delayed"}`))
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	body := &delayedRemarkBody{req.Body, cancelAndWithdraw}
-	req.Body = body
-	w := httptest.NewRecorder()
 	before, err := repo.Changes(f.ctx, "dana", 0, 50)
 	must(t, err)
-	h.ServeHTTP(w, req)
-	if body.beforeRead != nil {
-		t.Fatal("remark request failed before reading the body")
-	}
-	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "AUTH_INVALID_TOKEN") {
-		t.Errorf("remark after withdrawal returned HTTP %d", w.Code)
-	}
+	result := postAfterAuth(t, h, "/api/v1/friends/remark", token,
+		`{"peerId":"erin","remark":"delayed"}`, cancelAndWithdraw)
+	result.requireError(t, http.StatusUnauthorized, "AUTH_INVALID_TOKEN")
 	after, err := repo.Changes(f.ctx, "dana", 0, 50)
 	must(t, err)
 	if after.LatestRevision != before.LatestRevision {

@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/m-ice/NewIM/server/auth/session"
+	"github.com/m-ice/NewIM/server/storage/authsession"
 	"github.com/m-ice/NewIM/server/storage/conversationsync"
 	"github.com/m-ice/NewIM/server/storage/postgresidentity"
 	"github.com/m-ice/NewIM/server/storage/user/cancellation"
@@ -248,7 +250,8 @@ func (r *Repository) Get(ctx context.Context, userID string) (app.Profile, error
 
 // Update applies a partial profile change to an existing account.
 // Update 为已有账号更新提供的资料字段。
-func (r *Repository) Update(ctx context.Context, userID string, patch app.Patch) (app.Profile, error) {
+func (r *Repository) Update(ctx context.Context, bearer session.BearerSession, patch app.Patch) (app.Profile, error) {
+	userID := bearer.UserID()
 	if ctx == nil || !app.ValidID(userID) || patch.Empty() || !patch.Valid() {
 		return app.Profile{}, app.Fail(app.InvalidInput)
 	}
@@ -271,6 +274,12 @@ func (r *Repository) Update(ctx context.Context, userID string, patch app.Patch)
 	if err != nil {
 		return app.Profile{}, app.StorageUnavailable
 	}
+	// A withdrawal may have completed while the request was waiting for
+	// the account. Only the original session can authorize this write.
+	expiry, err := authsession.LockVerifiedBearer(ctx, tx, bearer)
+	if err != nil {
+		return app.Profile{}, err
+	}
 	active, err := cancellation.Active(ctx, tx, account)
 	if err != nil {
 		return app.Profile{}, app.StorageUnavailable
@@ -285,6 +294,9 @@ func (r *Repository) Update(ctx context.Context, userID string, patch app.Patch)
 			nickname=COALESCE($2, p.nickname), face_url=COALESCE($3, p.face_url), ex=COALESCE($4, p.ex)
 		RETURNING user_id, nickname, face_url, ex`, userID, patch.Nickname, patch.FaceURL, patch.Ex))
 	if err != nil {
+		return app.Profile{}, err
+	}
+	if err = authsession.CheckLockedBearerExpiry(ctx, tx, expiry); err != nil {
 		return app.Profile{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {

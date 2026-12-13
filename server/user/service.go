@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/m-ice/NewIM/server/auth/session"
 )
 
 const (
@@ -101,7 +103,7 @@ func ValidID(id string) bool {
 type Store interface {
 	Provision(context.Context, string, Patch) (Profile, error)
 	Get(context.Context, string) (Profile, error)
-	Update(context.Context, string, Patch) (Profile, error)
+	Update(context.Context, session.BearerSession, Patch) (Profile, error)
 	Lookup(context.Context, []string) ([]Profile, error)
 }
 
@@ -153,13 +155,13 @@ func (s *Service) Get(ctx context.Context, id string) (Profile, error) {
 	return s.store.Get(ctx, id)
 }
 
-func (s *Service) Update(ctx context.Context, id string, patch Patch) (Profile, error) {
-	if !ValidID(id) || patch.Empty() || !patch.Valid() {
+func (s *Service) Update(ctx context.Context, bearer session.BearerSession, patch Patch) (Profile, error) {
+	if ctx == nil || !ValidID(bearer.UserID()) || patch.Empty() || !patch.Valid() {
 		return Profile{}, Fail(InvalidInput)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return s.store.Update(ctx, id, patch)
+	return s.store.Update(ctx, bearer, patch)
 }
 
 func (s *Service) Lookup(ctx context.Context, ids []string) ([]Profile, error) {
