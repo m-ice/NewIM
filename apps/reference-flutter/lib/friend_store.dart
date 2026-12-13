@@ -24,11 +24,7 @@ final class FriendStore {
     _subscription = _session.events.listen(
       (event) {
         if (event.type == 'ready') {
-          if (_busy) {
-            _refreshPending = true;
-          } else {
-            unawaited(refresh());
-          }
+          unawaited(refresh());
         } else if (event.type == 'unavailable' ||
             event.type == 'authorization_pending') {
           _clear();
@@ -74,10 +70,16 @@ final class FriendStore {
     if (_current(generation)) _replace(list, page);
   });
 
-  Future<void> refresh() => _run((generation) async {
-    await _reload(generation);
-    await _sync(generation);
-  });
+  Future<void> refresh() {
+    if (_busy) {
+      if (!_closed && _session.isReady) _refreshPending = true;
+      return Future.value();
+    }
+    return _run((generation) async {
+      await _reload(generation);
+      await _sync(generation);
+    });
+  }
 
   Future<void> loadMore() => _run((generation) async {
     final after = _after;

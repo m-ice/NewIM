@@ -188,10 +188,10 @@ class _FriendsScreenState extends State<FriendsScreen>
     );
   }
 
-  Future<void> _apply() async {
+  Future<void> _apply() {
     var peer = '';
     var message = '';
-    final confirmed = await _confirm(
+    return _confirm(
       '添加好友',
       '发送申请',
       Column(
@@ -208,13 +208,13 @@ class _FriendsScreenState extends State<FriendsScreen>
           ),
         ],
       ),
+      (store) => store.apply(peer, message),
     );
-    if (mounted && confirmed) await _store.apply(peer, message);
   }
 
-  Future<void> _remark(NewIMFriend friend) async {
+  Future<void> _remark(NewIMFriend friend) {
     var remark = friend.remark;
-    final confirmed = await _confirm(
+    return _confirm(
       '修改备注',
       '保存',
       TextFormField(
@@ -222,14 +222,16 @@ class _FriendsScreenState extends State<FriendsScreen>
         decoration: const InputDecoration(labelText: '备注'),
         onChanged: (value) => remark = value,
       ),
+      (store) => store.remark(friend.id, remark),
     );
-    if (mounted && confirmed) await _store.remark(friend.id, remark);
   }
 
-  Future<void> _remove(NewIMFriend friend) async {
-    final confirmed = await _confirm('删除好友', '删除', Text('删除 ${friend.id}？'));
-    if (mounted && confirmed) await _store.remove(friend.id);
-  }
+  Future<void> _remove(NewIMFriend friend) => _confirm(
+    '删除好友',
+    '删除',
+    Text('删除 ${friend.id}？'),
+    (store) => store.remove(friend.id),
+  );
 
   bool _canAct(FriendStore store, int generation) =>
       mounted &&
@@ -237,24 +239,42 @@ class _FriendsScreenState extends State<FriendsScreen>
       store.generation == generation &&
       store.view.available;
 
-  Future<bool> _confirm(String title, String action, Widget content) async {
+  Future<void> _confirm(
+    String title,
+    String action,
+    Widget content,
+    Future<void> Function(FriendStore) submit,
+  ) async {
     final store = _store;
-    if (!store.view.available) return false;
+    if (!store.view.available) return;
     final generation = store.generation;
     final navigator = Navigator.of(context);
-    final dialog = DialogRoute<bool>(
+    late final DialogRoute<void> dialog;
+
+    void confirm() {
+      // A foreground refresh may start before the button rebuilds.
+      if (!dialog.isCurrent || !_canAct(store, generation) || store.view.busy)
+        return;
+      unawaited(submit(store));
+      navigator.pop();
+    }
+
+    dialog = DialogRoute<void>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(title),
         content: content,
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(context),
             child: const Text('取消'),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(action),
+          StreamBuilder<FriendView>(
+            stream: store.updates,
+            builder: (_, _) => FilledButton(
+              onPressed: store.view.busy ? null : confirm,
+              child: Text(action),
+            ),
           ),
         ],
       ),
@@ -265,12 +285,10 @@ class _FriendsScreenState extends State<FriendsScreen>
         navigator.removeRoute(dialog);
       }
     });
-    final bool? confirmed;
     try {
-      confirmed = await navigator.push(dialog);
+      await navigator.push(dialog);
     } finally {
       unawaited(subscription.cancel());
     }
-    return confirmed == true && _canAct(store, generation);
   }
 }

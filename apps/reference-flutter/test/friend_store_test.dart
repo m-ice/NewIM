@@ -100,6 +100,68 @@ void main() {
     },
   );
 
+  test('coalesces foreground refreshes while loading a friend page', () async {
+    final fixture = TransportFixture();
+    final client = NewIMClient(fixture);
+    addTearDown(fixture.dispose);
+    addTearDown(client.close);
+    fixture.attach();
+    final session = await client.open(
+      Uri.parse('https://fixture.example'),
+      'alice',
+    );
+    final store = FriendStore(session);
+    addTearDown(store.close);
+    final reading = Completer<Map<String, Object?>>();
+    var syncs = 0;
+    fixture.response = (method, args) {
+      switch (method) {
+        case 'syncFriends':
+          ++syncs;
+          fixture.emit(
+            'friends_synced',
+            data: {
+              'requestId': args['requestId'],
+              'revision': '$syncs',
+              'hasMore': false,
+            },
+          );
+        case 'listCachedFriends':
+          if (args['afterId'] != null) {
+            reading.complete(args);
+          } else if (syncs >= 2) {
+            fixture.emit(
+              'cached_friends',
+              data: cache(args, '2', [friend('dave')]),
+            );
+          } else {
+            fixture.emit(
+              'cached_friends',
+              data: cache(args, '1', [friend('bob')], next: 'bob'),
+            );
+          }
+      }
+      return null;
+    };
+    await store.refresh();
+    final pending = store.loadMore();
+    final page = await reading.future;
+    unawaited(store.refresh());
+    unawaited(store.refresh());
+    expect(syncs, 1);
+    fixture.emit('cached_friends', data: cache(page, '1', [friend('carol')]));
+    await pending;
+    if (store.view.busy) {
+      await store.updates
+          .firstWhere((view) => !view.busy && view.revision == '2')
+          .timeout(const Duration(seconds: 2));
+    }
+    expect(syncs, 2);
+    expect(store.view.revision, '2');
+    expect(peers(store.view), ['dave']);
+    expect(store.view.busy, isFalse);
+  });
+
   test(
     'keeps each ambiguous application ID and discards old account replies',
     () async {
@@ -487,8 +549,38 @@ void main() {
         await tester.tap(find.text('修改备注'));
         await tester.pumpAndSettle();
         await tester.enterText(find.byType(TextFormField), '新备注');
-        await tester.tap(find.text('保存'));
+        final save = find.widgetWithText(FilledButton, '保存');
+        final previousSave = tester.widget<FilledButton>(save).onPressed!;
+        final respond = fixture.response!;
+        final reading = Completer<Map<String, Object?>>();
+        fixture.response = (method, args) {
+          if (method == 'listCachedFriends') {
+            reading.complete(args);
+            return null;
+          }
+          return respond(method, args);
+        };
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.idle();
+        expect(reading.isCompleted, isTrue);
+        previousSave();
+        await tester.pump();
+        expect(tester.widget<FilledButton>(save).onPressed, isNull);
+        expect(find.text('新备注'), findsOneWidget);
+        expect(operations, ['apply', 'respond']);
+        fixture.response = respond;
+        await respond('listCachedFriends', await reading.future);
         await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(find.text('新备注'), findsOneWidget);
+        expect(operations, ['apply', 'respond']);
+        expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(operations, ['apply', 'respond', 'remark']);
         expect(find.text('新备注'), findsOneWidget);
         await tester.tap(find.byTooltip('好友操作'));
         await tester.pumpAndSettle();
