@@ -258,11 +258,17 @@ func loopbackAddresses(t *testing.T) (string, string) {
 
 func (f *fixture) server(profileFlag string) *process {
 	f.t.Helper()
+	return f.serverWithCancellation(profileFlag, "")
+}
+
+func (f *fixture) serverWithCancellation(profileFlag, cancellationFlag string) *process {
+	f.t.Helper()
 	api, ops := loopbackAddresses(f.t)
 	p := startProcess(f.t, os.Getenv("NEWIM_SERVER_BINARY"), profileFlag,
 		[]string{"--api-addr", api, "--ops-addr", ops}, map[string]string{
 			"NEWIM_AUTH_ISSUER_TOKEN_FILE":  f.keyFile,
 			"NEWIM_AUTH_ISSUER_TTL_SECONDS": "120",
+			"NEWIM_USER_CANCELLATION":       cancellationFlag,
 		})
 	p.url = "http://" + api
 	waitForStartup(f.t, p, func() bool {

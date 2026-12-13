@@ -72,21 +72,9 @@ func (r *Repository) RevokeAccount(ctx context.Context, request app.AccountRevoc
 		return app.AccountRevocationResult{}, fixed(err)
 	}
 
-	rows, err := tx.Query(ctx, `SELECT session_id FROM newim.im_sessions
-		WHERE user_id=$1 AND revoked_at IS NULL ORDER BY session_id FOR UPDATE`, request.UserID)
-	if err != nil {
-		return app.AccountRevocationResult{}, fixed(err)
-	}
-	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return app.AccountRevocationResult{}, fixed(err)
-	}
-	result.RevokedSessions, err = revokeLockedSessions(ctx, tx, sessions, now, request.Reason)
+	result.RevokedSessions, err = revokeAccountSessions(ctx, tx, request.UserID, now, request.Reason)
 	if err != nil {
 		return app.AccountRevocationResult{}, err
-	}
-	if result.RevokedSessions != int64(len(sessions)) {
-		return app.AccountRevocationResult{}, app.Fail(app.AuthStorageUnavailable)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO newim.im_account_revocation_requests
 		(user_id, request_id, reason, revoked_sessions, recorded_at) VALUES ($1,$2,$3,$4,$5)`,
@@ -97,4 +85,24 @@ func (r *Repository) RevokeAccount(ctx context.Context, request app.AccountRevoc
 		return app.AccountRevocationResult{}, fixed(err)
 	}
 	return result, nil
+}
+
+func revokeAccountSessions(ctx context.Context, tx pgx.Tx, userID string, now time.Time, reason string) (int64, error) {
+	rows, err := tx.Query(ctx, `SELECT session_id FROM newim.im_sessions
+		WHERE user_id=$1 AND revoked_at IS NULL ORDER BY session_id FOR UPDATE`, userID)
+	if err != nil {
+		return 0, fixed(err)
+	}
+	sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, fixed(err)
+	}
+	count, err := revokeLockedSessions(ctx, tx, sessions, now, reason)
+	if err != nil {
+		return 0, err
+	}
+	if count != int64(len(sessions)) {
+		return 0, app.Fail(app.AuthStorageUnavailable)
+	}
+	return count, nil
 }

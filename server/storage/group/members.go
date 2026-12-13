@@ -180,6 +180,12 @@ func changeMember(ctx context.Context, tx pgx.Tx, record groupRow, request app.M
 }
 
 func transferOwner(ctx context.Context, tx pgx.Tx, record groupRow, successor app.Membership) error {
+	if err := requireUsers(ctx, tx, []string{successor.UserID}); err != nil {
+		return err
+	}
+	if err := checkOwner(ctx, tx, successor.UserID); err != nil {
+		return err
+	}
 	// Free the unique active-owner slot before promoting the successor.
 	tag, err := tx.Exec(ctx, `UPDATE newim.im_conversation_members SET group_role=$3
 		WHERE conversation_id=$1 AND user_id=$2 AND group_role='owner' AND departed_at IS NULL`,

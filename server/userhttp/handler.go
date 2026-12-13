@@ -188,8 +188,8 @@ func WriteServiceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, string(user.InvalidInput))
 	case user.NotFound:
 		writeError(w, http.StatusNotFound, string(user.NotFound))
-	case user.ActorTypeConflict:
-		writeError(w, http.StatusConflict, string(user.ActorTypeConflict))
+	case user.ActorTypeConflict, user.GroupOwner, user.CancellationPending, user.CancellationExpired:
+		writeError(w, http.StatusConflict, string(user.ErrorCode(err)))
 	default:
 		writeError(w, http.StatusServiceUnavailable, string(user.StorageUnavailable))
 	}

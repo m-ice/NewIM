@@ -13,6 +13,9 @@ from runtime import Commands, Database, Failure, ROOT, image_identity
 TESTS = {
     'check': 'TestUserCheck',
     'security': 'TestUserSecurity',
+    'cancellation-check': 'TestUserCancellation',
+    'cancellation-security': 'TestUserCancellationSecurity',
+    'cancellation-recovery': 'TestUserCancellationRecovery',
 }
 
 
@@ -52,7 +55,8 @@ def main():
             build(commands, ['go', 'build', '-o', str(directory / server), './server/cmd/' + server],
                   env, server + '-build')
         with Database(commands, image, platform) as db:
-            db.sql(migration_sql(9 if args.suite == 'check' else 10))
+            target = {'check': 9, 'security': 10}.get(args.suite, 24)
+            db.sql(migration_sql(target))
             paths = (binary.name, *servers)
             for name in paths:
                 commands.run(['docker', 'cp', str(directory / name), db.name + ':/tmp/' + name],

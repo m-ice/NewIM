@@ -71,6 +71,11 @@ func newAuthRuntimeFromEnv(ctx context.Context, cfg api.Config, logger *slog.Log
 	if err != nil {
 		return nil, nil, err
 	}
+	cancellationValue := os.Getenv("NEWIM_USER_CANCELLATION")
+	cancellationEnabled := cancellationValue == "1"
+	if (cancellationEnabled && !admission) || (cancellationValue != "" && cancellationValue != "0" && !cancellationEnabled) {
+		return nil, nil, api.ErrInvalidAuthConfig
+	}
 	revocationValue := os.Getenv(authAccountRevocationEnv)
 	accountRevocation := revocationValue == "1"
 	if (accountRevocation && !admission) || (revocationValue != "" && revocationValue != "0" && !accountRevocation) {
@@ -119,6 +124,18 @@ func newAuthRuntimeFromEnv(ctx context.Context, cfg api.Config, logger *slog.Log
 			return nil, nil, api.ErrInvalidAuthConfig
 		}
 		routes = append(routes, trustedPOSTRoute("auth_admission", login.AdmissionRoute, admit, login.IssuerBodyLimit))
+	}
+	if cancellationEnabled {
+		if err := runtime.repo.CheckCancellationSchema(ctx); err != nil {
+			runtime.Close()
+			return nil, nil, api.ErrInvalidAuthConfig
+		}
+		cancelHandler, err := login.NewAccountCancellationHandler(handler, runtime.repo)
+		if err != nil {
+			runtime.Close()
+			return nil, nil, api.ErrInvalidAuthConfig
+		}
+		routes = append(routes, trustedPOSTRoute("user_cancellation", login.AccountCancellationRoute, cancelHandler, login.IssuerBodyLimit))
 	}
 	if accountRevocation {
 		if err := runtime.repo.CheckAccountRevocationSchema(ctx); err != nil {

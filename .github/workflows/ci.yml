@@ -79,7 +79,7 @@ jobs:
         run: make gateway-check gateway-security gateway-recovery
       - name: Exercise trusted provisioning and authenticated profiles
         timeout-minutes: 12
-        run: make user-check user-security
+        run: make user-check user-security user-cancellation-check user-cancellation-security user-cancellation-recovery
       - name: Exercise authenticated friend operations and durable changes
         timeout-minutes: 12
         run: make friend-check friend-security friend-recovery

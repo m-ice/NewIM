@@ -82,6 +82,7 @@ def check_catalog(db, target=None):
     expected |= ACTOR_TYPE_TABLES if target >= 20 else set()
     expected |= MESSAGE_VISIBILITY_TABLES if target >= 21 else set()
     expected |= PUSH_TABLES if target >= 22 else set()
+    expected |= {'im_account_cancellations'} if target >= 24 else set()
     actual_tables = set(db.sql("SELECT tablename FROM pg_tables WHERE schemaname='newim';").splitlines())
     if actual_tables != expected:
         raise Failure('exact catalog table set: missing='+repr(sorted(expected-actual_tables))+
@@ -1639,12 +1640,28 @@ def migrations(db, commands):
     offline_push_migration(db, commands)
     before = snapshot(db)
     db.sql(migration_sql(23))
-    check_ledger(db)
+    check_ledger(db, 23)
     after = snapshot(db)
     equal({table: digest for table, digest in after.items() if table != 'migrations'},
           {table: digest for table, digest in before.items() if table != 'migrations'},
           '023 preserves populated push state')
     print('PASS populated 023 preserves application rows and records the migration', flush=True)
+    before = after
+    db.sql(migration_sql(24))
+    check_catalog(db, 24)
+    after = snapshot(db)
+    equal({k: v for k, v in after.items() if k not in ('migrations', 'im_account_cancellations')},
+          {k: v for k, v in before.items() if k != 'migrations'}, '024 preserves populated accounts')
+    scalar(db, "SELECT count(*) FROM newim.im_account_cancellations;", 0, '024 starts with no requests')
+    db.sql("INSERT INTO newim.im_account_cancellations VALUES ('alice','first',now(),NULL);")
+    db.sql("INSERT INTO newim.im_account_cancellations VALUES ('alice','second',now(),NULL);", error='23505')
+    for offset in ('-1 second', '720 hours'):
+        db.sql(f"UPDATE newim.im_account_cancellations SET withdrawn_at=requested_at+interval '{offset}';",
+               error='23514')
+    db.sql("UPDATE newim.im_account_cancellations SET withdrawn_at=requested_at+interval '719 hours';"
+           "INSERT INTO newim.im_account_cancellations VALUES ('alice','second',now(),NULL);")
+    after = snapshot(db)
+    print('PASS populated 024 preserves prior rows and enforces withdrawal constraints', flush=True)
     db.sql(migration_sql())
     equal(snapshot(db), after, 'head replay stable')
     concurrent = [db.session(migration_sql()) for _ in range(4)]

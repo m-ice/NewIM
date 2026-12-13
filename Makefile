@@ -309,6 +309,10 @@ user-check: toolchain
 user-security: toolchain
 	python3 -B infra/db/user_suite.py security
 
+.PHONY: user-cancellation-check user-cancellation-security user-cancellation-recovery
+user-cancellation-check user-cancellation-security user-cancellation-recovery: toolchain
+	python3 -B infra/db/user_suite.py $(@:user-%=%)
+
 .PHONY: friend-check friend-security friend-recovery
 friend-check: toolchain
 	python3 -B infra/db/friend_suite.py check

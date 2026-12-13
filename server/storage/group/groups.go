@@ -57,6 +57,9 @@ func (r *Repository) Create(ctx context.Context, actor string, request app.Creat
 	if err = requireUsers(ctx, tx, ids); err != nil {
 		return app.View{}, err
 	}
+	if err = checkOwner(ctx, tx, actor); err != nil {
+		return app.View{}, err
+	}
 	profile := request.Profile
 	if _, err = tx.Exec(ctx, `INSERT INTO newim.im_groups
 		(group_id,name,face_url,description,notification,ex,join_mode,member_limit,members_can_invite,history_enabled)

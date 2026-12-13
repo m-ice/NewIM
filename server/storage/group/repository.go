@@ -15,6 +15,7 @@ import (
 	"github.com/m-ice/NewIM/server/storage/conversationsync"
 	"github.com/m-ice/NewIM/server/storage/membership"
 	"github.com/m-ice/NewIM/server/storage/postgresidentity"
+	"github.com/m-ice/NewIM/server/storage/user/cancellation"
 	"github.com/m-ice/NewIM/server/user"
 )
 
@@ -277,6 +278,18 @@ func activeMember(ctx context.Context, tx pgx.Tx, group groupRow, actor string) 
 		return app.Membership{}, app.Forbidden
 	}
 	return member, err
+}
+
+// The caller holds a key-share lock on the prospective owner's account.
+func checkOwner(ctx context.Context, tx pgx.Tx, userID string) error {
+	active, err := cancellation.Active(ctx, tx, userID)
+	if err != nil {
+		return app.StorageUnavailable
+	}
+	if active {
+		return app.Forbidden
+	}
+	return nil
 }
 
 func requireUsers(ctx context.Context, tx pgx.Tx, ids []string) error {

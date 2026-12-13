@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	app "github.com/m-ice/NewIM/server/auth/session"
+	"github.com/m-ice/NewIM/server/storage/user/cancellation"
 )
 
 func verifyAdmissionReadiness(ctx context.Context, pool *pgxpool.Pool) error {
@@ -78,6 +79,13 @@ func (r *Repository) Admit(ctx context.Context, request app.AdmissionRequest, ge
 	defer rollback(tx)
 	if err = lockAccount(ctx, tx, request.UserID); err != nil {
 		return app.AdmissionResult{}, err
+	}
+	active, err := cancellation.Active(ctx, tx, request.UserID)
+	if err != nil {
+		return app.AdmissionResult{}, fixed(err)
+	}
+	if active {
+		return app.AdmissionResult{}, app.Fail(app.AuthForbidden)
 	}
 	if err = checkDevicePlatform(ctx, tx, request); err != nil {
 		return app.AdmissionResult{}, err
