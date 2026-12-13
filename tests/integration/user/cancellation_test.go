@@ -196,4 +196,5 @@ func TestUserCancellationRecovery(t *testing.T) {
 	f.cancellation(restarted, "withdraw", "alice", "first").requireError(t, 409, "USER_CANCELLATION_EXPIRED")
 	f.cancellation(restarted, "apply", "alice", "first").requireCancellation(t, "expired")
 	f.login(restarted).requireError(t, 403, "AUTH_SESSION_NOT_ELIGIBLE")
+	testPrivateCleanup(t, f, restarted)
 }

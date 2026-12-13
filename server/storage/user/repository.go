@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/m-ice/NewIM/server/storage/conversationsync"
 	"github.com/m-ice/NewIM/server/storage/postgresidentity"
+	"github.com/m-ice/NewIM/server/storage/user/cancellation"
 	app "github.com/m-ice/NewIM/server/user"
 )
 
@@ -256,12 +257,40 @@ func (r *Repository) Update(ctx context.Context, userID string, patch app.Patch)
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	return scanProfile(r.pool.QueryRow(ctx, `INSERT INTO newim.im_user_profiles AS p (user_id, nickname, face_url, ex)
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return app.Profile{}, app.StorageUnavailable
+	}
+	defer rollback(tx)
+	// A stale request must not recreate a profile after cancellation.
+	var account string
+	err = tx.QueryRow(ctx, "SELECT user_id FROM newim.im_users WHERE user_id=$1 FOR KEY SHARE", userID).Scan(&account)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return app.Profile{}, app.NotFound
+	}
+	if err != nil {
+		return app.Profile{}, app.StorageUnavailable
+	}
+	active, err := cancellation.Active(ctx, tx, account)
+	if err != nil {
+		return app.Profile{}, app.StorageUnavailable
+	}
+	if active {
+		return app.Profile{}, app.CancellationPending
+	}
+	profile, err := scanProfile(tx.QueryRow(ctx, `INSERT INTO newim.im_user_profiles AS p (user_id, nickname, face_url, ex)
 		SELECT user_id, COALESCE($2, ''), COALESCE($3, ''), COALESCE($4, '')
 		FROM newim.im_users WHERE user_id=$1
 		ON CONFLICT (user_id) DO UPDATE SET
 			nickname=COALESCE($2, p.nickname), face_url=COALESCE($3, p.face_url), ex=COALESCE($4, p.ex)
 		RETURNING user_id, nickname, face_url, ex`, userID, patch.Nickname, patch.FaceURL, patch.Ex))
+	if err != nil {
+		return app.Profile{}, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return app.Profile{}, app.StorageUnavailable
+	}
+	return profile, nil
 }
 
 // Lookup returns one profile per existing user in first-requested order.

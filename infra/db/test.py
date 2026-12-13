@@ -83,6 +83,8 @@ def check_catalog(db, target=None):
     expected |= MESSAGE_VISIBILITY_TABLES if target >= 21 else set()
     expected |= PUSH_TABLES if target >= 22 else set()
     expected |= {'im_account_cancellations'} if target >= 24 else set()
+    if target >= 25:
+        expected |= {'im_retention_rules', 'im_retention_holds', 'im_account_private_cleanup'}
     actual_tables = set(db.sql("SELECT tablename FROM pg_tables WHERE schemaname='newim';").splitlines())
     if actual_tables != expected:
         raise Failure('exact catalog table set: missing='+repr(sorted(expected-actual_tables))+
@@ -1662,6 +1664,23 @@ def migrations(db, commands):
            "INSERT INTO newim.im_account_cancellations VALUES ('alice','second',now(),NULL);")
     after = snapshot(db)
     print('PASS populated 024 preserves prior rows and enforces withdrawal constraints', flush=True)
+    before = after
+    db.sql(migration_sql(25))
+    check_catalog(db, 25)
+    after = snapshot(db)
+    equal({k: after[k] for k in before if k != 'migrations'},
+          {k: v for k, v in before.items() if k != 'migrations'}, '025 preserves cancellation receipts')
+    for table in ('im_retention_rules', 'im_retention_holds', 'im_account_private_cleanup'):
+        scalar(db, f"SELECT count(*) FROM newim.{table};", 0, '025 starts without implicit policy or receipts')
+    for rule in ("'unknown',1", "'all',1", "'media',0", "'message',-1", "'recall_audit',9223372037"):
+        db.sql(f"INSERT INTO newim.im_retention_rules VALUES ({rule});", error='23514')
+    db.sql("INSERT INTO newim.im_retention_holds VALUES ('alice','case_one','unknown');", error='23514')
+    db.sql("INSERT INTO newim.im_account_private_cleanup(user_id,request_id) VALUES ('alice','absent');",
+           error='23503')
+    db.sql("INSERT INTO newim.im_retention_rules VALUES ('media',86400);"
+           "INSERT INTO newim.im_retention_holds VALUES ('alice','case_one','all');")
+    after = snapshot(db)
+    print('PASS populated 025 preserves existing requests and validates retention rules', flush=True)
     db.sql(migration_sql())
     equal(snapshot(db), after, 'head replay stable')
     concurrent = [db.session(migration_sql()) for _ in range(4)]
