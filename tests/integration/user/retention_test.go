@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/m-ice/NewIM/server/storage/conversationsync"
 	store "github.com/m-ice/NewIM/server/storage/user"
 	"github.com/m-ice/NewIM/server/storage/user/cancellation"
 	"github.com/m-ice/NewIM/server/user"
@@ -78,6 +79,7 @@ func testPrivateCleanup(t *testing.T, f *fixture, server *process) {
 	f.requireCount("SELECT count(*) FROM newim.im_auth_tokens", 2)
 	f.requireCount("SELECT count(*) FROM newim.im_conversation_sync_changes WHERE settings_draft IS NOT NULL", 1)
 	exec("ALTER TABLE newim.unavailable_receipts RENAME TO im_account_private_cleanup")
+	testUncommittedDraft(t, f, repo)
 	check("alice", "first", store.Cleared)
 	check("alice", "first", store.Cleared)
 	nickname := "late write"
@@ -96,11 +98,46 @@ func testPrivateCleanup(t *testing.T, f *fixture, server *process) {
 	f.requireCount("SELECT count(*) FROM newim.im_conversation_account_settings WHERE user_id='bob' AND octet_length(draft)>0", 1)
 
 	// A restored private copy must be reconciled even with an existing receipt.
-	exec("INSERT INTO newim.im_user_profiles(user_id,nickname) VALUES ('alice','restored')")
+	exec(`INSERT INTO newim.im_user_profiles(user_id,nickname) VALUES ('alice','restored');
+		INSERT INTO newim.im_push_tokens(user_id,device_id,provider,token_ciphertext)
+			VALUES ('alice','phone','apns',decode('01','hex')),('bob','laptop','apns',decode('02','hex'));
+		INSERT INTO newim.im_push_deliveries(event_id,user_id,device_id,session_id,provider,registration_version)
+			SELECT 'peer_event',user_id,device_id,session_id,'apns',1 FROM newim.im_sessions`)
 	check("alice", "first", store.Cleared)
+	f.requireCount("SELECT count(*) FROM newim.im_push_tokens WHERE user_id='alice'", 0)
+	f.requireCount("SELECT count(*) FROM newim.im_push_tokens WHERE user_id='bob'", 1)
+	f.requireCount("SELECT count(*) FROM newim.im_push_deliveries WHERE user_id='alice' AND status='cancelled'", 1)
+	f.requireCount("SELECT count(*) FROM newim.im_push_deliveries WHERE user_id='bob' AND status='pending'", 1)
 	f.requireCount("SELECT count(*) FROM newim.im_user_profiles WHERE user_id='alice'", 0)
 	f.requireCount("SELECT count(*) FROM newim.im_account_private_cleanup", 1)
 	testMediaDependency(t, f, repo, server)
+}
+
+func testUncommittedDraft(t *testing.T, f *fixture, repo *store.Repository) {
+	tx, err := f.db.Begin(f.ctx)
+	must(t, err)
+	defer tx.Rollback(f.ctx)
+	must(t, conversationsync.LockSourceMembership(f.ctx, tx))
+	_, err = tx.Exec(f.ctx, `SELECT newim.persist_message('bob','reply','chat','peer_msg','text',1,124,convert_to('{}','UTF8'),'peer_event')`)
+	must(t, err)
+	must(t, conversationsync.RecordSourceSend(f.ctx, tx, "chat", false, true))
+	var projected bool
+	must(t, tx.QueryRow(f.ctx, `SELECT EXISTS(SELECT 1 FROM newim.im_conversation_sync_changes
+		WHERE user_id='alice' AND change_seq>1 AND octet_length(settings_draft)>0)`).Scan(&projected))
+	if !projected {
+		t.Fatal("peer send did not project a draft")
+	}
+	// The peer's uncommitted projection holds the account row past the cleanup
+	// lock timeout. The retry after commit must clear both old and new copies.
+	state, cleanupErr := repo.ClearExpiredPrivateData(f.ctx, "alice", "first")
+	must(t, tx.Commit(f.ctx))
+	if cleanupErr != user.StorageUnavailable || state != "" {
+		var copies int
+		must(t, f.db.QueryRow(f.ctx, "SELECT count(*) FROM newim.im_conversation_sync_changes WHERE user_id='alice' AND settings_draft IS NOT NULL").Scan(&copies))
+		t.Fatalf("cleanup during peer send: state=%q error=%v remaining drafts=%d", state, cleanupErr, copies)
+	}
+	f.requireCount("SELECT count(*) FROM newim.im_account_private_cleanup WHERE user_id='alice'", 0)
+	f.requireCount("SELECT count(*) FROM newim.im_conversation_account_settings WHERE user_id='alice'", 1)
 }
 
 func checkLockedRetention(t *testing.T, f *fixture) {

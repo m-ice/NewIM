@@ -85,10 +85,16 @@ func clearPrivateData(ctx context.Context, tx pgx.Tx, userID, requestID string) 
 	for _, query := range []string{
 		"DELETE FROM newim.im_user_profiles WHERE user_id=$1",
 		"DELETE FROM newim.im_conversation_account_settings WHERE user_id=$1",
+		// Match the send path's settings → sync account lock order. The next
+		// statement then sees drafts published by a writer we waited for.
+		"SELECT user_id FROM newim.im_conversation_sync_accounts WHERE user_id=$1 FOR UPDATE",
 		`UPDATE newim.im_conversation_sync_changes SET settings_version=NULL,settings_pinned=NULL,
 			settings_muted=NULL,settings_draft=NULL,settings_clear_through_seq=NULL
 			WHERE user_id=$1 AND settings_version IS NOT NULL`,
 		"DELETE FROM newim.im_gateway_subscriptions WHERE user_id=$1",
+		"DELETE FROM newim.im_push_tokens WHERE user_id=$1",
+		`UPDATE newim.im_push_deliveries SET status='cancelled',lease_id=NULL,lease_until=NULL
+			WHERE user_id=$1 AND status IN ('pending','leased')`,
 		`DELETE FROM newim.im_gateway_handshakes h USING newim.im_auth_tokens t,newim.im_sessions s
 			WHERE h.token_id=t.token_id AND t.session_id=s.session_id AND s.user_id=$1`,
 		`DELETE FROM newim.im_auth_tokens t USING newim.im_sessions s
