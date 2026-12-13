@@ -351,8 +351,16 @@ void main() {
         await tester.tap(find.text('修改备注'));
         await tester.pumpAndSettle();
         await tester.enterText(find.byType(TextFormField), '待保存的备注');
+        final save = tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '保存'))
+            .onPressed!;
         fixture.emit('authorization_pending');
         fixture.emit('ready');
+        save();
+        expect(
+          fixture.history.where((call) => call.$1 == 'friendRequest'),
+          isEmpty,
+        );
         await tester.idle();
         menu.onSelected!('remark');
         await tester.pumpAndSettle();
