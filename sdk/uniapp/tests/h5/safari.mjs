@@ -103,6 +103,10 @@ async function cachedFriends(api, handle, collection) {
   return result;
 }
 
+function hasFriend(page, account, remark) {
+  return page.items.length === 1 && page.items[0].profile.userId === account && page.items[0].remark === remark;
+}
+
 async function establishFriendship(main, receive, peer, transmit, sender, receiver) {
   const requestId = "uni_safari_application";
   const applied = await friend(peer, transmit, "apply", { operation: "apply", requestId, peerId: receiver.account });
@@ -176,6 +180,9 @@ async function run(report) {
     report.checks.push("live delivery");
 
     const revision = await establishFriendship(main, receive, peer, transmit, sender, receiver);
+    const peerRemark = "申请方的备注";
+    await friend(peer, transmit, "peer_remark", { operation: "remark", peerId: receiver.account, remark: peerRemark });
+    const peerRevision = await syncFriends(peer, transmit);
     while (main.next(receive, "ready")) { /* Wait for READY from the new gateway. */ }
     while (peer.next(transmit, "ready")) { /* Wait for READY from the new gateway. */ }
     const restart = await request("/fixture/restart-gateway", { method: "POST" });
@@ -192,18 +199,35 @@ async function run(report) {
     require(main.close(receive), "receiver could not close");
     ids.push("safari_while_closed");
     await send(peer, transmit, room, ids.at(-1), 7);
+    require(peer.close(transmit), "sender could not close");
+    transmit = null;
     receive = main.open(receiver.account);
     await ready(main, receive, room, receiver);
     await history(main, receive, room, ids);
     const restored = await cachedFriends(main, receive, "friends");
-    require(restored.revision === revision && restored.items.length === 1 &&
-      restored.items[0].profile.userId === sender.account &&
-      restored.items[0].remark === "H5 Safari", "the committed friend page did not survive reopening");
-    const removed = await friend(main, receive, "remove", { operation: "remove", peerId: sender.account });
+    require(restored.revision === revision && hasFriend(restored, sender.account, "H5 Safari"),
+      "the committed friend page did not survive reopening");
+    const removal = { operation: "remove", peerId: sender.account };
+    const removed = await friend(main, receive, "remove", removal);
+    const retry = await friend(main, receive, "retry_remove", removal);
+    require(removed.removed === true && retry.removed === false, "friend removal was not idempotent");
     const removalRevision = await syncFriends(main, receive);
     const afterRemoval = await cachedFriends(main, receive, "friends");
-    require(removed.removed && BigInt(removalRevision) === BigInt(revision) + 1n &&
+    require(BigInt(removalRevision) === BigInt(revision) + 1n &&
       afterRemoval.revision === removalRevision && afterRemoval.items.length === 0, "the friend removal did not replay");
+
+    transmit = peer.open(sender.account);
+    await ready(peer, transmit, room, sender);
+    const reopened = await cachedFriends(peer, transmit, "friends");
+    require(reopened.revision === peerRevision && hasFriend(reopened, receiver.account, peerRemark),
+      "the sender's friend record did not survive reopening");
+    const { page } = await friend(peer, transmit, "after_removal", { operation: "list", limit: 1 });
+    require(page.latestRevision === peerRevision && hasFriend(page, receiver.account, peerRemark),
+      "one-sided removal changed the sender's friend record");
+    require(await syncFriends(peer, transmit) === peerRevision, "one-sided removal advanced the sender's revision");
+    const retained = await cachedFriends(peer, transmit, "friends");
+    require(retained.revision === peerRevision && hasFriend(retained, receiver.account, peerRemark),
+      "the sender's cached friend record changed after sync");
     report.checks.push("persisted reopen");
 
     await invoke(main, receive, "logout");
