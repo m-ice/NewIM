@@ -456,6 +456,9 @@ def check_paired_settings():
 
     android_device, ios, fixture = prepare_paired()
     with ExitStack() as cleanup:
+        # Keep the simulator's cold start outside the gateway's validation window.
+        ios_runtime = cleanup.enter_context(ExitStack())
+        ios_device = ios_runtime.enter_context(ios.iphone_simulator())
         work = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="newim-flutter-settings-")))
         settings, root, relay, target = cleanup.enter_context(seeded_gateway("android", fixture, work, paired="settings"))
         port = cleanup.enter_context(serve(relay(target)))
@@ -491,10 +494,9 @@ def check_paired_settings():
         android_host = cleanup.enter_context(paired_credentials("android", android_device, settings, origin, root, work))
         with start_stage(android_host, "android_write") as (child, lines):
             finish_stage(child, lines, "android_write")
-        with ios.iphone_simulator() as ios_device, paired_credentials(
-            "ios", ios_device, settings, origin, root, work,
-        ) as ios_host:
+        with paired_credentials("ios", ios_device, settings, origin, root, work) as ios_host:
             run_foreground_stage(ios_host, "ios_update", "ios", ios_device, "2")
+        ios_runtime.close()
         run_foreground_stage(android_host, "android_reopen", "android", android_device, "4")
 
 
