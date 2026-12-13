@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	app "github.com/m-ice/NewIM/server/friend"
+	"github.com/m-ice/NewIM/server/storage/user/cancellation"
 )
 
 func ensureEdge(ctx context.Context, tx pgx.Tx, owner, peer string) error {
@@ -38,6 +39,15 @@ func (r *Repository) Remark(ctx context.Context, actor, peer, remark string) (ap
 	defer rollback(tx)
 	if err = lockPair(ctx, tx, actor, peer); err != nil {
 		return app.Edge{}, err
+	}
+	// A request authenticated before cancellation can still be waiting for
+	// the pair lock. Read the current state after taking the account locks.
+	pending, err := cancellation.Active(ctx, tx, actor)
+	if err != nil {
+		return app.Edge{}, app.StorageUnavailable
+	}
+	if pending {
+		return app.Edge{}, app.NotFound
 	}
 	edge, err := scanEdge(tx.QueryRow(ctx, edgeQuery+" AND e.peer_id=$2", actor, peer))
 	if err != nil {

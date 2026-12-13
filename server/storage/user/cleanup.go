@@ -10,7 +10,7 @@ import (
 	app "github.com/m-ice/NewIM/server/user"
 )
 
-// CleanupState describes only profiles, settings and revoked credentials.
+// CleanupState covers profiles, private remarks, settings and revoked credentials.
 type CleanupState string
 
 const (
@@ -84,6 +84,11 @@ func clearPrivateData(ctx context.Context, tx pgx.Tx, userID, requestID string) 
 	// Reconcile the rows on every retry, even if a restored receipt exists.
 	for _, query := range []string{
 		"DELETE FROM newim.im_user_profiles WHERE user_id=$1",
+		// The account lock excludes friend writes. Keep the peer's own remark
+		// and all application messages, including on a restored projection.
+		"UPDATE newim.im_friend_edges SET remark='' WHERE owner_id=$1 AND remark<>''",
+		`UPDATE newim.im_friend_sync_changes SET payload=jsonb_set(payload,'{remark}','""'::jsonb,false)
+			WHERE owner_id=$1 AND kind='friend_upserted' AND payload->>'remark'<>''`,
 		"DELETE FROM newim.im_conversation_account_settings WHERE user_id=$1",
 		// Match the send path's settings → sync account lock order. The next
 		// statement then sees drafts published by a writer we waited for.
