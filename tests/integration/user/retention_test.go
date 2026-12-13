@@ -115,6 +115,8 @@ func testPrivateCleanup(t *testing.T, f *fixture, server *process, original sess
 	testMediaDisposal(t, f, repo, server)
 	testRemarkCleanup(t, f, server, repo)
 	testDelayedProfileUpdate(t, f, server, repo)
+	testFriendProfileCleanup(t, f, server, repo)
+	testConcurrentFriendCleanup(t, f, server, repo)
 }
 
 func testUncommittedDraft(t *testing.T, f *fixture, repo *store.Repository) {

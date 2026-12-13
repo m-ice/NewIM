@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/m-ice/NewIM/server/auth/bearerhttp"
 	"github.com/m-ice/NewIM/server/auth/session"
 	"github.com/m-ice/NewIM/server/friend"
@@ -133,35 +134,36 @@ func cancelWhileUpdatingRemark(t *testing.T, f *fixture, p *process, repo *frien
 	defer tx.Rollback(f.ctx)
 	_, err = tx.Exec(f.ctx, "LOCK TABLE newim.im_push_tokens IN SHARE MODE")
 	must(t, err)
-	waiter := func(holder int32) int32 {
-		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			var pid int32
-			err := tx.QueryRow(f.ctx, `SELECT coalesce(max(pid),0) FROM pg_locks
-                WHERE NOT granted AND $1=ANY(pg_blocking_pids(pid))`, holder).Scan(&pid)
-			must(t, err)
-			if pid != 0 {
-				return pid
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		t.Fatal("expected a blocked transaction")
-		return 0
-	}
 	application := make(chan response, 1)
 	go func() { application <- f.cancellation(p, "apply", "dana", "final") }()
-	cancelling := waiter(int32(f.db.PgConn().PID()))
+	cancelling := waitForBlocked(t, f, tx, int32(f.db.PgConn().PID()))
 	updated := make(chan error, 1)
 	go func() {
 		_, err := repo.Remark(f.ctx, dana, "erin", "concurrent")
 		updated <- err
 	}()
-	waiter(cancelling)
+	waitForBlocked(t, f, tx, cancelling)
 	must(t, tx.Commit(f.ctx))
 	(<-application).requireCancellation(t, "pending")
 	err = <-updated
 	if status, _ := bearerhttp.MapAuthenticationError(err); status != http.StatusUnauthorized {
 		t.Fatalf("concurrent remark: %v", err)
 	}
+}
+
+func waitForBlocked(t *testing.T, f *fixture, tx pgx.Tx, holders ...int32) int32 {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		var pid int32
+		err := tx.QueryRow(f.ctx, `SELECT coalesce(max(pid),0) FROM pg_locks
+			WHERE NOT granted AND pid<>ALL($1::int[]) AND pg_blocking_pids(pid) && $1::int[]`, holders).Scan(&pid)
+		must(t, err)
+		if pid != 0 {
+			return pid
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("expected a blocked transaction")
+	return 0
 }

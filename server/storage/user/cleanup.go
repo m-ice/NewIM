@@ -70,6 +70,13 @@ func (r *Repository) ClearExpiredPrivateData(ctx context.Context, userID, reques
 		WHERE user_id=$1 AND revoked_at IS NULL)`, account).Scan(&live); err != nil || live {
 		return "", app.StorageUnavailable
 	}
+	held, err := clearFriendProfiles(ctx, tx, account)
+	if err != nil {
+		return "", app.StorageUnavailable
+	}
+	if held {
+		return Held, nil
+	}
 	state, err := clearPrivateData(ctx, tx, account, requestID)
 	if err != nil {
 		return "", app.StorageUnavailable
@@ -83,7 +90,6 @@ func (r *Repository) ClearExpiredPrivateData(ctx context.Context, userID, reques
 func clearPrivateData(ctx context.Context, tx pgx.Tx, userID, requestID string) (CleanupState, error) {
 	// Reconcile the rows on every retry, even if a restored receipt exists.
 	for _, query := range []string{
-		"DELETE FROM newim.im_user_profiles WHERE user_id=$1",
 		// The account lock excludes friend writes. Keep the peer's own remark
 		// and all application messages, including on a restored projection.
 		"UPDATE newim.im_friend_edges SET remark='' WHERE owner_id=$1 AND remark<>''",
