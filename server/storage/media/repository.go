@@ -197,6 +197,13 @@ func (r *Repository) BeginUploadWithClock(ctx context.Context, clock app.Clock, 
 	if tag.RowsAffected() != 1 {
 		return app.Fail(app.MediaGrantCollision)
 	}
+	reserved, err := keyReserved(ctx, tx, grant.MediaKey)
+	if err != nil {
+		return mapStorageError(err)
+	}
+	if reserved {
+		return app.Fail(app.MediaGrantCollision)
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return mapStorageError(err)
 	}

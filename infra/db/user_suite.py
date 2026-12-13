@@ -55,7 +55,7 @@ def main():
             build(commands, ['go', 'build', '-o', str(directory / server), './server/cmd/' + server],
                   env, server + '-build')
         with Database(commands, image, platform) as db:
-            target = {'check': 9, 'security': 10}.get(args.suite, 26)
+            target = {'check': 9, 'security': 10}.get(args.suite, 27)
             db.sql(migration_sql(target))
             paths = (binary.name, *servers)
             for name in paths:

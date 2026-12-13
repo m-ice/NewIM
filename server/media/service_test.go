@@ -276,3 +276,50 @@ func TestBeginUploadRetriesGrantCollision(t *testing.T) {
 		t.Fatalf("result=%+v error=%v calls=%d", result, err, store.calls)
 	}
 }
+
+type sharedStore struct {
+	fakeMediaStore
+	readyErr error
+	shared   SharedDownload
+	reads    int
+}
+
+func (s *sharedStore) LoadReadyAsset(context.Context, string) (Grant, error) {
+	return Grant{}, s.readyErr
+}
+
+func (s *sharedStore) LoadSharedDownload(context.Context, string) (SharedDownload, error) {
+	s.reads++
+	return s.shared, nil
+}
+
+func TestSharedDownloadRequiresMembership(t *testing.T) {
+	store := &sharedStore{readyErr: Fail(MediaStorageUnavailable), shared: SharedDownload{
+		MediaKey: "image", ConversationID: "chat", Info: ObjectInfo{Size: 1},
+	}}
+	signer := &fakeSigner{}
+	s, err := NewService(store, Config{Objects: &fakeObjects{}, Signer: signer, Clock: ClockFunc(time.Now)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := testIdentity(t, "member")
+	resolve := func(key string) error {
+		_, err := s.ResolvePrivateDownload(t.Context(), identity, key, time.Minute)
+		return err
+	}
+	if err = resolve("image"); ErrorCode(err) != MediaStorageUnavailable || store.reads != 0 {
+		t.Fatal("ignored storage failure")
+	}
+	store.readyErr = Fail(MediaNotFound)
+	if err = resolve("other"); ErrorCode(err) != MediaNotFound {
+		t.Fatal("accepted mismatched download key")
+	}
+	store.authErr = Fail(MediaUnauthorized)
+	if err = resolve("image"); ErrorCode(err) != MediaUnauthorized || signer.calls != 0 {
+		t.Fatal("signed without membership")
+	}
+	store.authErr = nil
+	if err = resolve("image"); err != nil || signer.calls != 1 {
+		t.Fatalf("shared download: %v", err)
+	}
+}

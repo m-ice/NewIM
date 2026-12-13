@@ -60,6 +60,11 @@ def main():
                 run_test(db, TESTS[args.suite], 'prepare')
                 restart_database(db)
                 run_test(db, TESTS[args.suite], 'restart')
+                upgrade = directory / 'media-upgrade.sql'
+                upgrade.write_text(migration_sql(27))
+                commands.run(['docker', 'cp', str(upgrade), db.name + ':/tmp/media-upgrade.sql'],
+                             label='copy-media-upgrade')
+                run_test(db, 'TestSharedMediaDownload', 'shared')
             else:
                 run_test(db, TESTS[args.suite])
         print('TLS media suite passed; command records: ' + str(directory))

@@ -307,7 +307,7 @@ func (s *Service) OpenPrivateDownload(ctx context.Context, identity session.Conn
 		return Download{}, err
 	}
 	objectCtx, cancel := context.WithTimeout(ctx, s.objectTimeout)
-	expected := ObjectInfo{Size: asset.DeclaredSize, SHA256: asset.SHA256}
+	expected := asset.Info
 	body, err := s.objectReader.OpenVerified(objectCtx, asset.MediaKey, expected)
 	if err == nil && body != nil {
 		err = s.authorize(ctx, s.currentTime(), identity, asset.ConversationID)
@@ -343,22 +343,49 @@ func (b *downloadBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
-func (s *Service) authorizePrivateAsset(ctx context.Context, identity session.ConnectionIdentity, mediaKey string) (Grant, time.Time, error) {
+// SharedDownload contains only what the reader and membership check need.
+type SharedDownload struct {
+	MediaKey       string
+	ConversationID string
+	Info           ObjectInfo
+}
+
+type sharedDownloads interface {
+	LoadSharedDownload(context.Context, string) (SharedDownload, error)
+}
+
+func (s *Service) downloadSource(ctx context.Context, key string) (SharedDownload, error) {
+	grant, err := s.store.LoadReadyAsset(ctx, key)
+	if err == nil {
+		if !ValidGrant(grant) || grant.State != StateReady {
+			return SharedDownload{}, Fail(MediaNotFound)
+		}
+		return SharedDownload{MediaKey: grant.MediaKey, ConversationID: grant.ConversationID,
+			Info: ObjectInfo{Size: grant.DeclaredSize, SHA256: grant.SHA256}}, nil
+	}
+	shared, ok := s.store.(sharedDownloads)
+	if !ok || ErrorCode(err) != MediaNotFound {
+		return SharedDownload{}, redactedError(err)
+	}
+	return shared.LoadSharedDownload(ctx, key)
+}
+
+func (s *Service) authorizePrivateAsset(ctx context.Context, identity session.ConnectionIdentity, mediaKey string) (SharedDownload, time.Time, error) {
 	if s.store == nil || s.clock == nil || ctx == nil || !ValidateIdentity(identity) || !validMediaKey(mediaKey) {
-		return Grant{}, time.Time{}, Fail(MediaInvalidInput)
+		return SharedDownload{}, time.Time{}, Fail(MediaInvalidInput)
 	}
 	loadCtx, cancel := context.WithTimeout(ctx, s.requestTimeout)
-	asset, err := s.store.LoadReadyAsset(loadCtx, mediaKey)
+	asset, err := s.downloadSource(loadCtx, mediaKey)
 	cancel()
 	if err != nil {
-		return Grant{}, time.Time{}, redactedError(err)
+		return SharedDownload{}, time.Time{}, redactedError(err)
 	}
-	if !ValidGrant(asset) || asset.State != StateReady || asset.MediaKey != mediaKey {
-		return Grant{}, time.Time{}, Fail(MediaNotFound)
+	if asset.MediaKey != mediaKey || !validIdentifier(asset.ConversationID) || !ValidObjectInfo(asset.Info) {
+		return SharedDownload{}, time.Time{}, Fail(MediaNotFound)
 	}
 	now := s.currentTime()
 	if err = s.authorize(ctx, now, identity, asset.ConversationID); err != nil {
-		return Grant{}, time.Time{}, err
+		return SharedDownload{}, time.Time{}, err
 	}
 	return asset, now, nil
 }

@@ -87,6 +87,8 @@ def check_catalog(db, target=None):
         expected |= {'im_retention_rules', 'im_retention_holds', 'im_account_private_cleanup'}
     if target >= 26:
         expected.add('im_media_disposals')
+    if target >= 27:
+        expected.add('im_shared_media')
     actual_tables = set(db.sql("SELECT tablename FROM pg_tables WHERE schemaname='newim';").splitlines())
     if actual_tables != expected:
         raise Failure('exact catalog table set: missing='+repr(sorted(expected-actual_tables))+
@@ -1693,6 +1695,16 @@ def migrations(db, commands):
     db.sql("INSERT INTO newim.im_media_disposals(media_key,user_id,request_id) VALUES ('asset','alice','absent');",
            error='23503')
     print('PASS populated 026 preserves existing assets and retention policy', flush=True)
+    before = after
+    db.sql(migration_sql(27))
+    check_catalog(db, 27)
+    after = snapshot(db)
+    equal({k: after[k] for k in before if k != 'migrations'},
+          {k: v for k, v in before.items() if k != 'migrations'}, '027 preserves uploads and disposal receipts')
+    scalar(db, "SELECT count(*) FROM newim.im_shared_media;", 0, '027 does not infer sharing')
+    db.sql("INSERT INTO newim.im_shared_media VALUES ('asset','absent','absent',1,decode(repeat('01',32),'hex'));",
+           error='23503')
+    print('PASS populated 027 preserves existing grants and rejects unbound downloads', flush=True)
     db.sql(migration_sql())
     equal(snapshot(db), after, 'head replay stable')
     concurrent = [db.session(migration_sql()) for _ in range(4)]
