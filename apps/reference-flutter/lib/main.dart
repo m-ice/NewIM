@@ -9,6 +9,7 @@ import 'conversation_store.dart';
 import 'friends_screen.dart';
 
 typedef _Draft = ({String text, int revision, String? version});
+typedef _ComposerSelection = ({int selection, int ready});
 
 enum _ConversationPreference {
   pinned,
@@ -159,7 +160,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     String? conversation,
     String text,
     int account,
-    int selection,
+    _ComposerSelection selection,
   ) {
     if (!_currentComposer(conversation, account, selection) ||
         conversation == null)
@@ -218,6 +219,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   bool _canSaveDraft(String conversation, _Draft draft) =>
+      _store.view.ready &&
       !_awaitingClearVersion.contains(draft.revision) &&
       !_sendingDrafts.containsKey((
         _accountRevision,
@@ -374,7 +376,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     NewIMConversationSettings? displayed,
     _ConversationPreference preference,
     int account,
-    int selection,
+    _ComposerSelection selection,
   ) async {
     if (!_currentComposer(conversation, account, selection) ||
         _draftWrite != null ||
@@ -497,13 +499,25 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
   }
 
-  bool _currentComposer(String? conversation, int account, int selection) =>
+  _ComposerSelection get _composerSelection =>
+      (selection: _selectionRevision, ready: _store.readyRevision);
+
+  bool _currentComposer(
+    String? conversation,
+    int account,
+    _ComposerSelection selection,
+  ) =>
       mounted &&
       _accountRevision == account &&
-      _selectionRevision == selection &&
+      _composerSelection == selection &&
+      _store.view.ready &&
       _store.view.selectedId == conversation;
 
-  Future<void> _send(String? conversation, int account, int selection) async {
+  Future<void> _send(
+    String? conversation,
+    int account,
+    _ComposerSelection selection,
+  ) async {
     if (!_currentComposer(conversation, account, selection) ||
         conversation == null)
       return;
@@ -751,7 +765,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       ),
     };
     final account = _accountRevision;
-    final selection = _selectionRevision;
+    final selection = _composerSelection;
     return IconButton(
       tooltip: tooltip,
       icon: Icon(icon),
@@ -789,7 +803,7 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   Widget _messages(ConversationView view) {
     final account = _accountRevision;
-    final selection = _selectionRevision;
+    final selection = _composerSelection;
     return Column(
       children: [
         Expanded(
@@ -846,7 +860,11 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
-  List<Widget> _draftButtons(String? conversation, int account, int selection) {
+  List<Widget> _draftButtons(
+    String? conversation,
+    int account,
+    _ComposerSelection selection,
+  ) {
     final draft = _drafts[conversation];
     if (conversation == null || draft == null) return [];
     final conflict = _draftConflicts.containsKey(conversation);

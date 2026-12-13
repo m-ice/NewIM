@@ -12,6 +12,43 @@ void main() {
 
   test('native session contract', runSessionScenarios);
 
+  test('invalidates old callbacks before delivering session events', () async {
+    final fixture = TransportFixture();
+    final client = NewIMClient(fixture);
+    fixture.attach();
+    addTearDown(fixture.dispose);
+    addTearDown(client.close);
+    final gateway = Uri.parse('https://fixture.example');
+    final session = await client.open(gateway, 'alice');
+    final original = fixture.session;
+    final initial = session.authorizationRevision;
+    final events = <String>[];
+    final subscription = session.events.listen(
+      (event) => events.add(event.type),
+    );
+    addTearDown(subscription.cancel);
+
+    fixture.emit('authorization_pending');
+    expect(session.isReady, isFalse);
+    fixture.emit('ready');
+    expect(session.isReady, isTrue);
+    expect(session.authorizationRevision, isNot(initial));
+    expect(events, isEmpty);
+    final renewed = session.authorizationRevision;
+    fixture.emit('ready');
+    expect(session.authorizationRevision, renewed);
+    fixture.emit('unavailable');
+    expect(session.authorizationRevision, isNot(renewed));
+    await Future<void>.delayed(Duration.zero);
+    expect(events, ['authorization_pending', 'ready', 'ready', 'unavailable']);
+
+    final next = await client.open(gateway, 'bob');
+    final current = next.authorizationRevision;
+    fixture.emit('authorization_pending', forSession: original);
+    expect(next.authorizationRevision, current);
+    expect(next.isReady, isTrue);
+  });
+
   test(
     'friend results retain revision strings, errors and session isolation',
     () async {

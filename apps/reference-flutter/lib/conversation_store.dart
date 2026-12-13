@@ -52,7 +52,7 @@ final class ConversationStore {
   String? _lastAck;
   Future<void>? _logout;
   int _accountRevision = 0;
-  bool _ready = false;
+  int? _readyAuthorization;
   bool _closed = false;
   int _readyRevision = 0;
 
@@ -62,7 +62,9 @@ final class ConversationStore {
   ConversationView get view => ConversationView(
     account: _account,
     selectedId: _selectedId,
-    ready: _ready,
+    ready:
+        _session?.isReady == true &&
+        _readyAuthorization == _session?.authorizationRevision,
     conversations: _conversations.items,
     messages: _messages.items,
     pending: _pending.items,
@@ -305,7 +307,7 @@ final class ConversationStore {
     _session = null;
     _account = nextAccount;
     _selectedId = null;
-    _ready = false;
+    _readyAuthorization = null;
     _error = null;
     _lastAck = null;
     _conversations.clear();
@@ -321,8 +323,9 @@ final class ConversationStore {
     switch (event.type) {
       case 'ready':
         _onReady(session);
+      case 'authorization_pending':
       case 'unavailable':
-        _ready = false;
+        _readyAuthorization = null;
         if (event.data['code'] case final String code) _error = code;
         releaseViewCache();
       case 'directory_changed':
@@ -350,7 +353,7 @@ final class ConversationStore {
   void _onReady(NewIMSession session) {
     if (!_current(session)) return;
     ++_readyRevision;
-    _ready = true;
+    _readyAuthorization = session.authorizationRevision;
     _error = null;
     _publish();
     _readView(session);

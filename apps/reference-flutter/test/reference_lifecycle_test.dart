@@ -16,6 +16,73 @@ Future<void> setLifecycle(WidgetTester tester, AppLifecycleState state) =>
       null,
     );
 
+Future<void> _withDraftRoom(
+  WidgetTester tester,
+  Future<void> Function(TransportFixture fixture) check,
+) async {
+  final fixture = TransportFixture();
+  var version = 1;
+  var draft = '';
+  Map<String, Object> settings() => {
+    'version': '$version',
+    'draft': draft,
+    'pinned': false,
+    'muted': false,
+    'clearThroughSeq': '0',
+  };
+  fixture.response = (method, args) {
+    switch (method) {
+      case 'listConversations':
+        return jsonEncode({
+          'type': 'conversations',
+          'items': [
+            {
+              'conversationId': 'room',
+              'latestSeq': '0',
+              'settings': settings(),
+            },
+          ],
+        });
+      case 'listMessages':
+        return '{"type":"messages","conversationId":"room","items":[]}';
+      case 'listPending':
+        return '{"type":"pending","items":[]}';
+      case 'updateConversationSettings':
+        if (args['expectedVersion'] != '$version') {
+          throw const NewIMException('SYNC_ACCOUNT_STATE_CONFLICT');
+        }
+        draft = args['draft'] as String;
+        version++;
+        fixture.emit(
+          'conversation_settings',
+          data: {
+            'requestId': args['requestId'],
+            'conversationId': args['conversationId'],
+            'settings': settings(),
+          },
+        );
+    }
+    return null;
+  };
+  try {
+    await tester.pumpWidget(ReferenceApp(client: NewIMClient(fixture)));
+    fixture.attach();
+    await setLifecycle(tester, AppLifecycleState.resumed);
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'https://fixture.example');
+    await tester.enterText(fields.at(1), 'alice');
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('room'));
+    await tester.pumpAndSettle();
+    await check(fixture);
+  } finally {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await fixture.dispose();
+  }
+}
+
 void main() {
   testWidgets(
     'changes mute through versioned settings and reconciles replies',
@@ -973,6 +1040,105 @@ void main() {
       await tester.pumpAndSettle();
       await fixture.dispose();
     }
+  });
+
+  testWidgets('resumes autosave only after authorization is restored', (
+    tester,
+  ) async {
+    await _withDraftRoom(tester, (fixture) async {
+      final field = find.byType(TextField);
+      await tester.enterText(field, '等待恢复');
+      fixture.emit('authorization_pending');
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 1));
+      final writes = fixture.history.where(
+        (entry) => entry.$1 == 'updateConversationSettings',
+      );
+      expect(writes, isEmpty);
+      expect(find.byTooltip('发送'), findsNothing);
+      fixture.emit('ready');
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      expect(writes.single.$2['draft'], '等待恢复');
+      expect(tester.widget<TextField>(field).controller!.text, '等待恢复');
+    });
+  });
+
+  testWidgets('rejects callbacks while authorization events are queued', (
+    tester,
+  ) async {
+    await _withDraftRoom(tester, (fixture) async {
+      final field = find.byType(TextField);
+      await tester.enterText(field, '保留草稿');
+      final editor = tester.widget<TextField>(field);
+      fixture.emit('authorization_pending');
+      fixture.emit('ready');
+      editor.onChanged!('迟到的输入');
+      editor.onSubmitted!('迟到的输入');
+      await tester.pumpAndSettle();
+      expect(fixture.history.where((entry) => entry.$1 == 'send'), isEmpty);
+      expect(tester.widget<TextField>(field).controller!.text, '保留草稿');
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      final writes = fixture.history.where(
+        (entry) => entry.$1 == 'updateConversationSettings',
+      );
+      expect(writes.single.$2['draft'], '保留草稿');
+    });
+  });
+
+  testWidgets('an edit from before recovery cannot overwrite a new draft', (
+    tester,
+  ) async {
+    await _withDraftRoom(tester, (fixture) async {
+      final field = find.byType(TextField);
+      await tester.enterText(field, '恢复前的草稿');
+      final oldEdit = tester.widget<TextField>(field).onChanged!;
+      fixture.emit('unavailable', data: {'code': 'store_unavailable'});
+      await tester.pumpAndSettle();
+      fixture.emit('ready');
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller!.text, '恢复前的草稿');
+
+      await tester.enterText(field, '恢复后的编辑');
+      oldEdit('迟到的输入');
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+      final writes = fixture.history.where(
+        (entry) => entry.$1 == 'updateConversationSettings',
+      );
+      expect(writes.single.$2['expectedVersion'], '1');
+      expect(writes.single.$2['draft'], '恢复后的编辑');
+      expect(tester.widget<TextField>(field).controller!.text, '恢复后的编辑');
+    });
+  });
+
+  testWidgets('a stale submit cannot send the draft after reauthorization', (
+    tester,
+  ) async {
+    await _withDraftRoom(tester, (fixture) async {
+      final field = find.byType(TextField);
+      await tester.enterText(field, '恢复前的草稿');
+      final oldSubmit = tester.widget<TextField>(field).onSubmitted!;
+      fixture.emit('authorization_pending');
+      fixture.emit('ready');
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller!.text, '恢复前的草稿');
+
+      await tester.enterText(field, '恢复后的编辑');
+      oldSubmit('恢复前的草稿');
+      await tester.pumpAndSettle();
+      final sends = fixture.history.where((entry) => entry.$1 == 'send');
+      expect(sends, isEmpty);
+      expect(tester.widget<TextField>(field).controller!.text, '恢复后的编辑');
+
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await tester.pumpAndSettle();
+      final frame = jsonDecode(sends.single.$2['frame'] as String);
+      expect(frame['body']['payload']['text'], '恢复后的编辑');
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    });
   });
 
   testWidgets('sign-out clears the draft and waits for session open', (

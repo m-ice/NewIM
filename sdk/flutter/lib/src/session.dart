@@ -196,6 +196,11 @@ final class NewIMSession {
   int _friendSequence = 0;
   bool _closed = false;
   bool _ready = false;
+  int _authorizationRevision = 0;
+
+  /// 仅在本会话内比较，授权失效时先于事件通知更新。
+  /// Changes before listeners receive an invalidation. Compare within this session only.
+  int get authorizationRevision => _authorizationRevision;
 
   Stream<NewIMEvent> get events => _output.stream;
   bool get isReady => _ready && !_closed;
@@ -602,6 +607,7 @@ final class NewIMSession {
     } else if (event.type == 'unavailable' ||
         event.type == 'authorization_pending') {
       _ready = false;
+      ++_authorizationRevision;
       _cancelFriend(authorizationPending: true);
     } else if (event.type == 'conversation_settings' ||
         event.type == 'conversation_settings_failed') {
