@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from build_native import CACHE, HERE, build
 
@@ -52,6 +52,21 @@ def wait_for_simulator(identifier):
         raise RuntimeError("The iPhone simulator did not finish starting")
 
 
+def recover_simulator(name, model, runtime, existing):
+    # CoreSimulator can finish creating the device even if simctl loses the reply.
+    devices = json.loads(capture(["xcrun", "simctl", "list", "devices", "--json"]))["devices"]
+    matches = [item["udid"] for item in devices.get(runtime, ())
+               if item.get("name") == name and item.get("deviceTypeIdentifier") == model]
+    if len(matches) != 1:
+        return None
+    identifier = str(UUID(matches[0])).upper()
+    return identifier if identifier not in existing else None
+
+
+def delete_simulator(identifier):
+    run(["xcrun", "simctl", "delete", identifier], timeout=60)
+
+
 @contextmanager
 def create_iphone_simulator():
     inventory = json.loads(capture(["xcrun", "simctl", "list", "--json"]))
@@ -72,13 +87,30 @@ def create_iphone_simulator():
         if requested:
             raise RuntimeError(f"No available iPhone simulator for NEWIM_IOS_SIMULATOR_RUNTIME={requested}")
         raise RuntimeError("Install an iPhone simulator and iOS runtime in Xcode")
-    create = ["xcrun", "simctl", "create", "NewIM SDK Tests",
-              phones[0]["deviceTypeIdentifier"], runtime["identifier"]]
-    identifier = str(UUID(capture(create, timeout=90))).upper()
+    existing = {item["udid"].upper() for devices in inventory["devices"].values() for item in devices}
+    name = "NewIM SDK Tests " + uuid4().hex
+    model = phones[0]["deviceTypeIdentifier"]
+    create = ["xcrun", "simctl", "create", name, model, runtime["identifier"]]
+    identifier = None
     try:
+        created = str(UUID(capture(create, timeout=90))).upper()
+        if created in existing:
+            raise RuntimeError("simctl returned an existing simulator")
+        identifier = created
         yield identifier
-    finally:
-        run(["xcrun", "simctl", "delete", identifier], timeout=60)
+    except BaseException as error:
+        try:
+            if identifier is None:
+                identifier = recover_simulator(name, model, runtime["identifier"], existing)
+            if identifier:
+                delete_simulator(identifier)
+            else:
+                error.add_note(f"No unique new simulator found for {name}")
+        except Exception as cleanup:
+            error.add_note(f"Simulator cleanup failed for {identifier or name}: {cleanup}")
+        raise
+    else:
+        delete_simulator(identifier)
 
 
 def boot_simulator(identifier):
