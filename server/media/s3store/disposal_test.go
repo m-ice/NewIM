@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -13,6 +14,30 @@ import (
 	"github.com/m-ice/NewIM/server/media"
 )
 
+func TestEmptyVersioning(t *testing.T) {
+	for _, doc := range []string{
+		"<VersioningConfiguration/>",
+		`<?xml version="1.0" encoding="UTF-8"?>
+<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+</VersioningConfiguration>`,
+	} {
+		if !emptyVersioning([]byte(doc)) {
+			t.Fatal("valid empty versioning response rejected")
+		}
+	}
+	for _, doc := range []string{
+		"<VersioningConfiguration>",
+		"<VersioningConfiguration>unknown</VersioningConfiguration>",
+		`<VersioningConfiguration Status="Enabled"/>`,
+		`<VersioningConfiguration xmlns="urn:other" xmlns=""/>`,
+		`<?xml version="1.0"?><?xml version="1.0"?><VersioningConfiguration/>`,
+	} {
+		if emptyVersioning([]byte(doc)) {
+			t.Fatal("ambiguous versioning response accepted")
+		}
+	}
+}
+
 func TestDisposalRequiresConfirmedRemoval(t *testing.T) {
 	const body = "test object"
 	info := media.ObjectInfo{Size: int64(len(body)), SHA256: sha256.Sum256([]byte(body))}
@@ -20,6 +45,8 @@ func TestDisposalRequiresConfirmedRemoval(t *testing.T) {
 		name    string
 		deletes int32
 	}{
+		{"empty 200", 0}, {"no content", 0}, {"wrong root", 0}, {"empty status", 0}, {"unknown element", 0},
+		{"unknown namespace", 0}, {"trailing root", 0}, {"oversize", 0}, {"missing with marker", 0}, {"missing with version", 0},
 		{"enabled", 0}, {"suspended", 0}, {"permission denied", 0}, {"unknown bucket", 0},
 		{"generic 404", 0}, {"versioned object", 0}, {"invalid tag", 0}, {"no tag", 0},
 		{"stale revision", 1}, {"delete marker", 1}, {"still present", 1}, {"lost response", 1},
@@ -30,6 +57,22 @@ func TestDisposalRequiresConfirmedRemoval(t *testing.T) {
 				switch {
 				case r.Method == http.MethodGet && r.URL.Query().Has("versioning"):
 					switch tc.name {
+					case "empty 200":
+						w.WriteHeader(http.StatusOK)
+					case "no content":
+						w.WriteHeader(http.StatusNoContent)
+					case "wrong root":
+						io.WriteString(w, "<Unexpected/>")
+					case "empty status":
+						io.WriteString(w, "<VersioningConfiguration><Status/></VersioningConfiguration>")
+					case "unknown element":
+						io.WriteString(w, "<VersioningConfiguration><Unknown/></VersioningConfiguration>")
+					case "unknown namespace":
+						io.WriteString(w, `<VersioningConfiguration xmlns="urn:other"/>`)
+					case "trailing root":
+						io.WriteString(w, "<VersioningConfiguration/><Other/>")
+					case "oversize":
+						io.WriteString(w, "<VersioningConfiguration/>"+strings.Repeat(" ", 4097))
 					case "enabled":
 						io.WriteString(w, "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
 					case "suspended":
@@ -41,6 +84,15 @@ func TestDisposalRequiresConfirmedRemoval(t *testing.T) {
 					}
 				case r.Method == http.MethodGet && r.URL.Path == "/private-objects/key":
 					switch tc.name {
+					case "missing with marker", "missing with version":
+						if tc.name == "missing with marker" {
+							w.Header().Set("X-Amz-Delete-Marker", "true")
+						} else {
+							w.Header().Set("X-Amz-Version-Id", "old")
+						}
+						w.WriteHeader(http.StatusNotFound)
+						io.WriteString(w, "<Error><Code>NoSuchKey</Code></Error>")
+						return
 					case "generic 404", "unknown bucket":
 						w.WriteHeader(http.StatusNotFound)
 						if tc.name == "unknown bucket" {
@@ -82,7 +134,10 @@ func TestDisposalRequiresConfirmedRemoval(t *testing.T) {
 				HTTPClient: server.Client(), BaseEndpoint: &server.URL, UsePathStyle: true})
 			s := &Store{client: client, bucket: "private-objects", transfers: make(chan struct{}, 1)}
 			if err := s.RemoveVerified(t.Context(), "key", info); err == nil || deletes.Load() != tc.deletes || len(s.transfers) != 0 {
-				t.Fatalf("error=%v delete requests=%d transfers=%d", err, deletes.Load(), len(s.transfers))
+				t.Errorf("error=%v delete requests=%d transfers=%d", err, deletes.Load(), len(s.transfers))
+			}
+			if err := s.ConfirmAbsent(t.Context(), "key"); err == nil {
+				t.Error("ambiguous absence accepted")
 			}
 		})
 	}
