@@ -55,6 +55,8 @@ final class FriendStore {
   final _applications = <(String, String), String>{};
 
   Stream<FriendView> get updates => _updates.stream;
+  int get generation => _generation;
+
   FriendView get view => (
     list: _list,
     items: _items,

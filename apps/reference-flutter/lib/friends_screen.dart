@@ -123,6 +123,8 @@ class _FriendsScreenState extends State<FriendsScreen>
   );
 
   Widget _friend(NewIMFriend friend, bool enabled) {
+    final store = _store;
+    final generation = store.generation;
     final title = friend.remark.isNotEmpty
         ? friend.remark
         : (friend.nickname.isEmpty ? friend.id : friend.nickname);
@@ -130,9 +132,11 @@ class _FriendsScreenState extends State<FriendsScreen>
       title: Text(title),
       subtitle: title == friend.id ? null : Text(friend.id),
       trailing: PopupMenuButton<String>(
+        key: ValueKey((generation, friend.id)),
         tooltip: '好友操作',
         enabled: enabled,
         onSelected: (action) {
+          if (!_canAct(store, generation)) return;
           if (action == 'remark') {
             unawaited(_remark(friend));
           } else {
@@ -227,23 +231,46 @@ class _FriendsScreenState extends State<FriendsScreen>
     if (mounted && confirmed) await _store.remove(friend.id);
   }
 
-  Future<bool> _confirm(String title, String action, Widget content) async =>
-      await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(title),
-          content: content,
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(action),
-            ),
-          ],
-        ),
-      ) ??
-      false;
+  bool _canAct(FriendStore store, int generation) =>
+      mounted &&
+      identical(store, _store) &&
+      store.generation == generation &&
+      store.view.available;
+
+  Future<bool> _confirm(String title, String action, Widget content) async {
+    final store = _store;
+    if (!store.view.available) return false;
+    final generation = store.generation;
+    final navigator = Navigator.of(context);
+    final dialog = DialogRoute<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: content,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(action),
+          ),
+        ],
+      ),
+    );
+    // A new ready event can arrive before the next frame.
+    final subscription = store.updates.listen((_) {
+      if (generation != store.generation && dialog.isActive) {
+        navigator.removeRoute(dialog);
+      }
+    });
+    final bool? confirmed;
+    try {
+      confirmed = await navigator.push(dialog);
+    } finally {
+      unawaited(subscription.cancel());
+    }
+    return confirmed == true && _canAct(store, generation);
+  }
 }

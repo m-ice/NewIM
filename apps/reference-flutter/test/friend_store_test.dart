@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:newim_flutter/newim_session.dart';
 import 'package:reference_flutter/friend_store.dart';
+import 'package:reference_flutter/friends_screen.dart';
 import 'package:reference_flutter/main.dart';
 
 import '../../../sdk/flutter/test/transport_fixture.dart';
@@ -247,6 +248,101 @@ void main() {
       expect(store.view.writeState, isNull);
       expect(store.view.items.cast<NewIMFriend>().single.remark, '已保存');
       expect(writes, 1);
+    },
+  );
+
+  testWidgets(
+    'friend dialogs expire with the session even if ready follows immediately',
+    (tester) async {
+      final fixture = TransportFixture();
+      final client = NewIMClient(fixture);
+      fixture.attach();
+      final origin = Uri.parse('https://fixture.example');
+      final store = FriendStore(await client.open(origin, 'alice'));
+      fixture.response = (method, args) {
+        switch (method) {
+          case 'syncFriends':
+            fixture.emit(
+              'friends_synced',
+              data: {
+                'requestId': args['requestId'],
+                'revision': '1',
+                'hasMore': false,
+              },
+            );
+          case 'listCachedFriends':
+            fixture.emit(
+              'cached_friends',
+              data: cache(args, '1', [friend('bob', '原备注')]),
+            );
+        }
+        return null;
+      };
+      try {
+        await tester.pumpWidget(MaterialApp(home: FriendsScreen(store: store)));
+        await tester.pumpAndSettle();
+        final menu = tester.widget<PopupMenuButton<String>>(
+          find.byType(PopupMenuButton<String>),
+        );
+        await tester.tap(find.byTooltip('好友操作'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('修改备注'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextFormField), '待保存的备注');
+        fixture.emit('authorization_pending');
+        fixture.emit('ready');
+        await tester.idle();
+        menu.onSelected!('remark');
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.text('待保存的备注'), findsNothing);
+        expect(find.text('原备注'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('添加好友'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField).last, '申请内容');
+        final navigator = Navigator.of(
+          tester.element(find.byType(FriendsScreen)),
+        );
+        unawaited(
+          navigator.push<void>(
+            MaterialPageRoute(
+              builder: (_) => const Scaffold(body: Text('其他页面')),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        fixture.emit('unavailable');
+        await tester.pumpAndSettle();
+        expect(find.text('其他页面'), findsOneWidget);
+        navigator.pop();
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.text('申请内容'), findsNothing);
+        expect(find.text('正在恢复会话授权'), findsOneWidget);
+        fixture.emit('ready');
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('好友操作'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('删除好友'));
+        await tester.pumpAndSettle();
+        expect(find.text('删除 bob？'), findsOneWidget);
+        await client.open(origin, 'carol');
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.text('会话已结束'), findsOneWidget);
+        expect(
+          fixture.history.where((call) => call.$1 == 'friendRequest'),
+          isEmpty,
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+        unawaited(client.close());
+        await tester.pump();
+        await fixture.dispose();
+      }
     },
   );
 
