@@ -83,6 +83,7 @@ func testMediaDisposal(t *testing.T, f *fixture, users *store.Repository, server
 		put(key)
 	}
 	exec("UPDATE newim.im_media_assets SET state='pending',completed_at=NULL,actual_size_bytes=NULL WHERE media_key='unfinished'")
+	exec("INSERT INTO newim.im_user_profiles(user_id,nickname) VALUES ('carol','private')")
 	f.cancellation(server, "apply", "carol", "close").requireCancellation(t, "pending")
 	check("carol", "close", "private", assets.Retained)
 	exec("UPDATE newim.im_account_cancellations SET requested_at=now()-interval '31 days' WHERE user_id='carol'")
@@ -98,6 +99,7 @@ func testMediaDisposal(t *testing.T, f *fixture, users *store.Repository, server
 	must(t, tx.Commit(ctx))
 	exec("INSERT INTO newim.im_retention_holds VALUES ('carol','pending','all')")
 	check("carol", "close", "sent", assets.Retained)
+	backupCancellation(t, f, root)
 	exec("DELETE FROM newim.im_retention_holds WHERE user_id='carol'")
 	exec(`INSERT INTO newim.im_message_visibility_events(conversation_id,visibility_revision,target_seq,actor_user_id,request_id,action)
         SELECT conversation_id,1,conversation_seq,'carol','recall_sent','recall' FROM newim.im_messages WHERE server_msg_id='delivered_media'`)
