@@ -167,10 +167,24 @@ func testConcurrentFriendCleanup(t *testing.T, f *fixture, p *process, accounts 
 
 	// Pause the remark owner after clearing the note, before the receipt.
 	// The profile owner must wait for that transaction before reading the edge.
+	concurrentCleanup(t, f, accounts, "neo", "pat", "LOCK TABLE newim.im_account_private_cleanup IN SHARE MODE")
+	f.requireCount("SELECT count(*) FROM newim.im_account_private_cleanup WHERE user_id IN ('neo','pat')", 2)
+	page, err := repo.Changes(ctx, "neo", 0, 50)
+	must(t, err)
+	for _, change := range page.Items {
+		if change.Edge != nil && change.Edge.Remark != "" {
+			t.Fatalf("concurrent profile cleanup restored a private remark at revision %d", change.Revision)
+		}
+	}
+}
+
+func concurrentCleanup(t *testing.T, f *fixture, accounts *store.Repository, first, second, barrier string) {
+	t.Helper()
+	ctx := f.ctx
 	tx, err := f.db.Begin(ctx)
 	must(t, err)
 	defer tx.Rollback(ctx)
-	_, err = tx.Exec(ctx, "LOCK TABLE newim.im_account_private_cleanup IN SHARE MODE")
+	_, err = tx.Exec(ctx, barrier)
 	must(t, err)
 	type result struct {
 		state store.CleanupState
@@ -182,9 +196,9 @@ func testConcurrentFriendCleanup(t *testing.T, f *fixture, p *process, accounts 
 		done <- result{state, err}
 	}
 	holder := int32(f.db.PgConn().PID())
-	go clearAccount("neo")
+	go clearAccount(first)
 	owner := waitForBlocked(t, f, tx, holder)
-	go clearAccount("pat")
+	go clearAccount(second)
 	waitForBlocked(t, f, tx, holder, owner)
 	must(t, tx.Commit(ctx))
 	for range 2 {
@@ -194,12 +208,58 @@ func testConcurrentFriendCleanup(t *testing.T, f *fixture, p *process, accounts 
 			t.Fatalf("concurrent cleanup state %q", got.state)
 		}
 	}
-	f.requireCount("SELECT count(*) FROM newim.im_account_private_cleanup WHERE user_id IN ('neo','pat')", 2)
-	page, err := repo.Changes(ctx, "neo", 0, 50)
+}
+
+func testFormerFriendCleanup(t *testing.T, f *fixture, p *process, accounts *store.Repository) {
+	ctx := f.ctx
+	repo, err := friends.Open(ctx, friends.Config{DSN: testDSN, AllowLocalSocket: true})
 	must(t, err)
-	for _, change := range page.Items {
-		if change.Edge != nil && change.Edge.Remark != "" {
-			t.Fatalf("concurrent profile cleanup restored a private remark at revision %d", change.Revision)
+	defer repo.Close()
+	left, err := f.auth.AuthenticateBearer(ctx, f.admit("left", "mobile").Token.RawToken())
+	must(t, err)
+	right, err := f.auth.AuthenticateBearer(ctx, f.admit("right", "mobile").Token.RawToken())
+	must(t, err)
+	name := "former"
+	_, err = accounts.Update(ctx, left, user.Patch{Nickname: &name})
+	must(t, err)
+	_, err = accounts.Update(ctx, right, user.Patch{Nickname: &name})
+	must(t, err)
+	_, err = repo.Apply(ctx, "left", friend.ApplyRequest{RequestID: "invite", PeerID: "right"})
+	must(t, err)
+	_, err = repo.Respond(ctx, "right", friend.ResponseRequest{ApplicantID: "left", RequestID: "invite", Decision: "accept"})
+	must(t, err)
+	_, err = repo.Remark(ctx, left, "right", "first")
+	must(t, err)
+	_, err = repo.Remark(ctx, right, "left", "second")
+	must(t, err)
+	heads := make(map[string]int64)
+	for id, peer := range map[string]string{"left": "right", "right": "left"} {
+		removed, err := repo.Remove(ctx, id, peer)
+		must(t, err)
+		if !removed {
+			t.Fatal("missing edge")
+		}
+		page, err := repo.Changes(ctx, id, 0, 50)
+		must(t, err)
+		heads[id] = page.LatestRevision
+		f.cancellation(p, "apply", id, "last").requireCancellation(t, "pending")
+	}
+	_, err = f.db.Exec(ctx, "UPDATE newim.im_account_cancellations SET requested_at=now()-interval '31 days' WHERE user_id IN ('left','right')")
+	must(t, err)
+	// Pause after clearing the profile snapshots but before clearing remarks.
+	// The second cleanup must wait before rewriting the first owner's history.
+	concurrentCleanup(t, f, accounts, "left", "right", "LOCK TABLE newim.im_friend_edges IN SHARE MODE")
+	f.requireCount("SELECT count(*) FROM newim.im_account_private_cleanup WHERE user_id IN ('left','right')", 2)
+	for id, head := range heads {
+		page, err := repo.Changes(ctx, id, 0, 50)
+		must(t, err)
+		if page.LatestRevision != head || len(page.Items) == 0 || page.Items[len(page.Items)-1].Kind != friend.FriendRemoved {
+			t.Fatal("unexpected revision for a former friend")
+		}
+		for _, change := range page.Items {
+			if change.Edge != nil && (change.Edge.Remark != "" || change.Edge.Profile.Nickname != "") {
+				t.Fatal("former friend retained a profile or remark")
+			}
 		}
 	}
 }

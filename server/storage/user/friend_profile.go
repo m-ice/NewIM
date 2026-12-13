@@ -22,6 +22,16 @@ func clearFriendProfiles(ctx context.Context, tx pgx.Tx, userID string) (held bo
 	if err != nil {
 		return false, err
 	}
+	// After mutual removal there are no edges left to lock. A historical
+	// update can contain both one user's remark and the other's profile.
+	_, err = tx.Exec(ctx, `SELECT 1 FROM newim.im_friend_sync_accounts
+		WHERE owner_id=$1 OR owner_id IN (
+			SELECT owner_id FROM newim.im_friend_sync_changes
+			WHERE peer_id=$1 AND kind='friend_upserted'
+		) ORDER BY owner_id FOR UPDATE`, userID)
+	if err != nil {
+		return false, err
+	}
 	// A former friend can still have a protected snapshot.
 	err = tx.QueryRow(ctx, `SELECT EXISTS (
 		SELECT 1 FROM newim.im_retention_holds h
