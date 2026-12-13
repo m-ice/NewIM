@@ -458,6 +458,20 @@ void main() {
         expect(find.text('dave'), findsOneWidget);
         await tester.tap(find.text('收到的申请'));
         await tester.pumpAndSettle();
+        final oldActions = [
+          for (final label in ['拒绝', '接受'])
+            tester
+                .widget<TextButton>(find.widgetWithText(TextButton, label))
+                .onPressed!,
+        ];
+        fixture.emit('authorization_pending');
+        fixture.emit('ready');
+        await tester.pumpAndSettle();
+        for (final action in oldActions) {
+          action();
+          await tester.pumpAndSettle();
+          expect(operations, ['apply']);
+        }
         await tester.tap(find.text('接受'));
         await tester.pumpAndSettle();
         expect(find.text('已接受'), findsOneWidget);

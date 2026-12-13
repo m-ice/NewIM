@@ -104,13 +104,20 @@ final class FriendStore {
     }, onSettled: () => _applications.remove(key));
   });
 
-  Future<void> respond(NewIMFriendApplication application, bool approve) =>
-      _change({
-        'operation': 'respond',
-        'requestId': application.id,
-        'applicantId': application.applicantId,
-        'decision': approve ? 'accept' : 'reject',
-      });
+  Future<void> respond(NewIMFriendApplication application, bool approve) {
+    // The same request ID can appear again after reauthorization.
+    if (_list != FriendList.incoming ||
+        application.state != 'pending' ||
+        !_items.any((item) => identical(item, application))) {
+      return Future.value();
+    }
+    return _change({
+      'operation': 'respond',
+      'requestId': application.id,
+      'applicantId': application.applicantId,
+      'decision': approve ? 'accept' : 'reject',
+    });
+  }
 
   Future<void> remark(String peer, String remark) =>
       _change({'operation': 'remark', 'peerId': peer, 'remark': remark});
