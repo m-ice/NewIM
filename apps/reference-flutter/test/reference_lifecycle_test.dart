@@ -1042,6 +1042,26 @@ void main() {
     }
   });
 
+  testWidgets(
+    'duplicate ready keeps the active keyboard until the next frame',
+    (tester) async {
+      await _withDraftRoom(tester, (fixture) async {
+        final field = find.byType(TextField);
+        await tester.enterText(field, '正在输入');
+        fixture.emit('ready');
+        await tester.idle();
+        tester.testTextInput.enterText('正在输入的草稿');
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.pumpAndSettle();
+        final writes = fixture.history.where(
+          (entry) => entry.$1 == 'updateConversationSettings',
+        );
+        expect(writes.single.$2['draft'], '正在输入的草稿');
+        expect(tester.widget<TextField>(field).controller!.text, '正在输入的草稿');
+      });
+    },
+  );
+
   testWidgets('resumes autosave only after authorization is restored', (
     tester,
   ) async {

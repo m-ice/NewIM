@@ -9,7 +9,7 @@ import 'conversation_store.dart';
 import 'friends_screen.dart';
 
 typedef _Draft = ({String text, int revision, String? version});
-typedef _ComposerSelection = ({int selection, int ready});
+typedef _ComposerSelection = ({int selection, int? authorization});
 
 enum _ConversationPreference {
   pinned,
@@ -499,8 +499,10 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
   }
 
-  _ComposerSelection get _composerSelection =>
-      (selection: _selectionRevision, ready: _store.readyRevision);
+  _ComposerSelection get _composerSelection => (
+    selection: _selectionRevision,
+    authorization: _store.authorizationRevision,
+  );
 
   bool _currentComposer(
     String? conversation,

@@ -58,6 +58,7 @@ final class ConversationStore {
 
   Stream<ConversationView> get updates => _updates.stream;
   int get readyRevision => _readyRevision;
+  int? get authorizationRevision => _readyAuthorization;
   FriendStore openFriends() => FriendStore(_requireSession());
   ConversationView get view => ConversationView(
     account: _account,
